@@ -1,0 +1,29 @@
+export const interviewStates = [
+  "IDLE", "RESUME_UPLOADING", "RESUME_PROCESSING", "READY", "GREETING",
+  "LISTENING", "TRANSCRIBING", "THINKING", "SPEAKING", "PAUSED",
+  "RECONNECTING", "COMPLETING", "REPORT_GENERATING", "COMPLETED", "ERROR",
+] as const;
+
+export type InterviewState = (typeof interviewStates)[number];
+
+export const allowedTransitions: Record<InterviewState, InterviewState[]> = {
+  IDLE: ["RESUME_UPLOADING", "READY", "ERROR"],
+  RESUME_UPLOADING: ["RESUME_PROCESSING", "IDLE", "ERROR"],
+  RESUME_PROCESSING: ["READY", "IDLE", "ERROR"],
+  READY: ["GREETING", "RESUME_UPLOADING", "ERROR"],
+  GREETING: ["SPEAKING", "ERROR"],
+  LISTENING: ["TRANSCRIBING", "THINKING", "PAUSED", "COMPLETING", "ERROR"],
+  TRANSCRIBING: ["THINKING", "LISTENING", "ERROR"],
+  THINKING: ["SPEAKING", "RECONNECTING", "ERROR"],
+  SPEAKING: ["LISTENING", "PAUSED", "COMPLETING", "ERROR"],
+  PAUSED: ["LISTENING", "SPEAKING", "COMPLETING", "ERROR"],
+  RECONNECTING: ["THINKING", "LISTENING", "ERROR"],
+  COMPLETING: ["REPORT_GENERATING", "ERROR"],
+  REPORT_GENERATING: ["COMPLETED", "ERROR"],
+  COMPLETED: ["IDLE"],
+  ERROR: ["IDLE", "READY", "LISTENING", "RECONNECTING"],
+};
+
+export function canTransition(from: InterviewState, to: InterviewState) {
+  return allowedTransitions[from].includes(to);
+}

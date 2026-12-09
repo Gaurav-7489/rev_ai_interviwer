@@ -1,0 +1,16 @@
+node_modules
+.next
+.env*
+!.env.example
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.log
+coverage
+playwright-report
+test-results
+*.tsbuildinfo
+.impeccable/questions
+.impeccable/mocks
+.impeccable/review

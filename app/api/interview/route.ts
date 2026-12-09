@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getGroq, parseJsonObject } from "@/lib/groq";
 import { INTERVIEWER_SYSTEM_PROMPT } from "@/lib/interviewer-prompt";
 import { interviewRequestSchema, interviewerReplySchema } from "@/lib/schemas";
+import { readGroqRateLimit } from "@/lib/groq-rate-limit";
 
 export const runtime = "nodejs";
 
@@ -10,7 +11,7 @@ export async function POST(request: Request) {
     const input = interviewRequestSchema.parse(await request.json());
     const groq = getGroq();
     const history = input.messages.map((message) => ({ role: message.role, content: message.content })) as Array<{ role: "assistant" | "user"; content: string }>;
-    const completion = await groq.chat.completions.create({
+    const { data: completion, response: groqResponse } = await groq.chat.completions.create({
       model: process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-20b",
       temperature: 0.45,
       response_format: { type: "json_object" },
@@ -21,13 +22,13 @@ export async function POST(request: Request) {
         ...history,
         ...(history.length === 0 ? [{ role: "user" as const, content: "Begin with a transparent welcome, briefly acknowledge relevant resume context, then ask one opening question." }] : []),
       ],
-    });
+    }).withResponse();
     const raw = parseJsonObject(completion.choices[0]?.message?.content || "");
     const normalized = raw && typeof raw === "object"
       ? { ...raw, interestLevel: "interestLevel" in raw && Number.isFinite(Number(raw.interestLevel)) ? Math.round(Number(raw.interestLevel)) : input.currentInterest }
       : raw;
     const reply = interviewerReplySchema.parse(normalized);
-    return NextResponse.json(reply);
+    return NextResponse.json({ ...reply, rateLimit: readGroqRateLimit(groqResponse.headers) });
   } catch (error) {
     console.error("Interview generation error", error);
     const message = error instanceof Error ? error.message : "Interview generation failed.";

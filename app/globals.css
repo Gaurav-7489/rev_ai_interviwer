@@ -88,6 +88,16 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .speaking-chip i:nth-child(3) { height: 10px; animation-delay: -.5s; }
 .speaking-chip span { margin-left: 5px; align-self: center; font-size: 9px; font-weight: 800; letter-spacing: .03em; }
 .reviewing-status { position: absolute; z-index: 18; left: 50%; bottom: 22%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 10px 13px; border-radius: 999px; color: white; background: rgba(26,33,31,.86); box-shadow: 0 10px 26px rgba(22,26,24,.18); font-size: 11px; font-weight: 750; white-space: nowrap; }
+.quota-panel { position: absolute; z-index: 19; top: 18px; left: 24px; width: 226px; padding: 12px; border-radius: 14px; color: #25312d; background: rgba(248,246,240,.96); box-shadow: 0 12px 30px rgba(34,36,33,.15); font-variant-numeric: tabular-nums; }
+.quota-panel header { display: flex; align-items: center; gap: 7px; padding-bottom: 8px; border-bottom: 1px solid #dedbd2; color: var(--forest); }
+.quota-panel header strong { font-size: 11px; }
+.quota-panel header span { margin-left: auto; padding: 3px 6px; border-radius: 999px; background: #e3ebe6; font-size: 7px; font-weight: 800; text-transform: uppercase; letter-spacing: .07em; }
+.quota-panel p { margin: 9px 0 4px; color: #59635f; font-size: 10px; line-height: 1.45; }
+.quota-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding-top: 9px; }
+.quota-row > span { color: #68716d; font-size: 8px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; }
+.quota-row strong { font-size: 11px; text-align: right; }
+.quota-row small { grid-column: 1 / 3; color: #61706a; font-size: 8px; }
+.quota-panel footer { margin-top: 9px; padding-top: 7px; border-top: 1px solid #dedbd2; color: #7b817e; font-size: 7px; }
 .fallback-room {
   position: absolute; inset: 0; display: grid; place-items: center;
   background: linear-gradient(#d7d2c9 0 57%, #afa38f 57%);
@@ -204,6 +214,14 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   .reviewing-status { bottom: 19%; max-width: calc(100% - 24px); white-space: normal; text-align: center; font-size: 9px; }
   .answer-peek { top: 12px; right: 12px; width: 188px; padding: 10px 11px; }
   .answer-peek p { font-size: 10px; max-height: 4.5em; }
+  .quota-panel { top: 12px; left: 12px; width: 156px; padding: 7px 9px; }
+  .quota-panel header { padding-bottom: 3px; border-bottom: 0; }
+  .quota-panel header strong { font-size: 9px; }
+  .quota-panel header span { display: none; }
+  .quota-row { padding-top: 3px; gap: 0 5px; }
+  .quota-row > span, .quota-row small { font-size: 6.5px; }
+  .quota-row strong { font-size: 9px; }
+  .quota-panel footer { display: none; }
   .caption { bottom: 212px; font-size: 12px; }
   .notice { left: 12px; right: 136px; bottom: 72px; }
   .consent { padding: 10px; }

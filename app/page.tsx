@@ -1,10 +1,11 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { Camera, CameraOff, Captions, CircleStop, Clock3, FileText, Gauge, LoaderCircle, Mic, MicOff, Pause, Play, Send, Settings2, Volume2 } from "lucide-react";
+import { Camera, CameraOff, Captions, CircleStop, Clock3, Cloud, FileText, Gauge, LoaderCircle, Mic, MicOff, Pause, Play, Send, Settings2, Volume2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useInterviewStore } from "@/store/interview";
+import { readGroqRateLimit } from "@/lib/groq-rate-limit";
 
 const InterviewRoom3D = dynamic(() => import("@/components/InterviewRoom3D").then((m) => m.InterviewRoom3D), { ssr: false });
 
@@ -33,8 +34,28 @@ function supportsWebGL() {
   } catch { return false; }
 }
 
+function parseResetSeconds(value: string | null) {
+  if (!value) return null;
+  let seconds = 0;
+  const units: Record<string, number> = { d: 86400, h: 3600, m: 60, s: 1, ms: .001 };
+  for (const match of value.matchAll(/([\d.]+)(ms|d|h|m|s)/g)) seconds += Number(match[1]) * units[match[2]];
+  return seconds || null;
+}
+
+function resetCountdown(value: string | null, observedAt: number, now: number) {
+  const originalSeconds = parseResetSeconds(value);
+  if (originalSeconds === null) return "not reported";
+  const seconds = Math.max(0, Math.ceil(originalSeconds - (now - observedAt) / 1000));
+  if (seconds === 0) return "now";
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+}
+
+const compactNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+
 export default function InterviewPage() {
-  const { state, resumeText, resumeName, transcript, startedAt, interestLevel, error, setState, setResume, addTurn, beginSession, setInterestLevel, setError } = useInterviewStore();
+  const { state, resumeText, resumeName, transcript, startedAt, interestLevel, rateLimit, error, setState, setResume, addTurn, beginSession, setInterestLevel, setRateLimit, setError } = useInterviewStore();
   const router = useRouter();
   const [consentOpen, setConsentOpen] = useState(true);
   const [mediaConsent, setMediaConsent] = useState(false);
@@ -49,6 +70,7 @@ export default function InterviewPage() {
   const [recording, setRecording] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [secondsRemaining, setSecondsRemaining] = useState(600);
+  const [quotaClock, setQuotaClock] = useState(0);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -77,6 +99,11 @@ export default function InterviewPage() {
     tracks.forEach((track) => { track.onended = () => setCameraOn(false); });
     void video.play().catch(() => setNotice("The camera connected but preview playback was blocked. Tap the camera button to retry."));
   }, [cameraOn]);
+  useEffect(() => {
+    if (!rateLimit) return;
+    const timer = window.setInterval(() => setQuotaClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [rateLimit]);
 
   const finishInterview = useCallback(async () => {
     if (reportStartedRef.current) return;
@@ -90,6 +117,7 @@ export default function InterviewPage() {
       const response = await fetch("/api/report", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jobTitle: "Junior Software Developer", resume: resumeText, transcript: currentTranscript }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Report generation failed");
+      if (data.rateLimit) setRateLimit(data.rateLimit);
       sessionStorage.setItem("ai-hr-report", JSON.stringify(data));
       setState("COMPLETED", true);
       router.push("/report");
@@ -97,7 +125,7 @@ export default function InterviewPage() {
       reportStartedRef.current = false;
       setError(reason instanceof Error ? reason.message : "Report generation failed");
     }
-  }, [resumeText, router, setError, setState]);
+  }, [resumeText, router, setError, setRateLimit, setState]);
 
   const speak = useCallback((text: string, after?: () => void, terminal = false) => {
     voiceRequestRef.current?.abort();
@@ -141,6 +169,8 @@ export default function InterviewPage() {
         if (problem.error) setNotice(problem.error);
         throw new Error(problem.error || "Groq voice unavailable");
       }
+      const speechLimit = readGroqRateLimit(response.headers);
+      if (speechLimit) setRateLimit(speechLimit);
       const audioUrl = URL.createObjectURL(await response.blob());
       const audio = new Audio(audioUrl);
       voiceAudioRef.current = audio;
@@ -151,7 +181,7 @@ export default function InterviewPage() {
       if (reason instanceof DOMException && reason.name === "AbortError") return;
       fallbackToBrowserVoice();
     });
-  }, [setState]);
+  }, [setRateLimit, setState]);
 
   const terminateForTime = useCallback(() => {
     if (terminationStartedRef.current || reportStartedRef.current) return;
@@ -223,6 +253,7 @@ export default function InterviewPage() {
         const response = await fetch("/api/transcribe", { method: "POST", body: form });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Transcription failed");
+        if (data.rateLimit) setRateLimit(data.rateLimit);
         await submitAnswer(data.text);
       } catch (reason) { setError(reason instanceof Error ? reason.message : "Transcription failed"); }
     };
@@ -240,6 +271,7 @@ export default function InterviewPage() {
       const response = await fetch("/api/resume", { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Resume processing failed");
+      if (data.rateLimit) setRateLimit(data.rateLimit);
       setResume(file.name, data.text);
       setState("READY", true);
       setNotice(data.profile
@@ -254,6 +286,7 @@ export default function InterviewPage() {
     const response = await fetch("/api/interview", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ resume: resumeText, jobTitle: "Junior Software Developer", messages, currentInterest }) });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "The AI interviewer is unavailable");
+    if (data.rateLimit) setRateLimit(data.rateLimit);
     const nextInterest = Math.max(0, Math.min(100, Math.round(data.interestLevel)));
     setInterestLevel(nextInterest);
     addTurn({ role: "assistant", content: data.spokenResponse });
@@ -300,6 +333,7 @@ export default function InterviewPage() {
       <section className="room" aria-label="Virtual interview room">
         <div className="canvas-wrap">{realisticMode ? <div className={`photo-stage ${photoState}`} role="img" aria-label={`Photorealistic female HR interviewer ${photoState === "reviewing" ? "reviewing the candidate resume" : photoState === "speaking" ? "speaking with a natural hand gesture" : "listening attentively"}`}><div className="photo-layer photo-idle" /><div className="photo-layer photo-speaking" /><div className="photo-layer photo-reviewing" /></div> : <InterviewRoom3D state={state} fallback={fallback} />}</div>
         {realisticMode && state === "SPEAKING" && <div className="speaking-chip" aria-hidden="true"><i /><i /><i /><span>AI HR is speaking</span></div>}
+        <aside className="quota-panel" aria-label="Groq API rate limits"><header><Cloud size={14} /><strong>Groq limits</strong><span>{rateLimit ? "Live" : "Waiting"}</span></header>{rateLimit ? <><div className="quota-row"><span>Daily requests</span><strong>{rateLimit.remainingRequests === null ? "—" : compactNumber.format(rateLimit.remainingRequests)} / {rateLimit.limitRequests === null ? "—" : compactNumber.format(rateLimit.limitRequests)}</strong><small>Refreshes in {resetCountdown(rateLimit.resetRequests, rateLimit.observedAt, quotaClock || rateLimit.observedAt)}</small></div><div className="quota-row"><span>Minute tokens</span><strong>{rateLimit.remainingTokens === null ? "—" : compactNumber.format(rateLimit.remainingTokens)} / {rateLimit.limitTokens === null ? "—" : compactNumber.format(rateLimit.limitTokens)}</strong><small>Refreshes in {resetCountdown(rateLimit.resetTokens, rateLimit.observedAt, quotaClock || rateLimit.observedAt)}</small></div></> : <p>Usage appears after the first AI request.</p>}<footer>Organization-wide · exact response headers</footer></aside>
         {!active && state !== "RESUME_PROCESSING" && (
           <label className="resume-dock">
             <input className="resume-input" type="file" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" onChange={(event) => void uploadResume(event.target.files?.[0])} />

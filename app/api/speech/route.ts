@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getGroq } from "@/lib/groq";
+import { forwardGroqRateHeaders } from "@/lib/groq-rate-limit";
 
 export const runtime = "nodejs";
 
@@ -12,20 +13,18 @@ export async function POST(request: Request) {
   try {
     const { text } = speechRequestSchema.parse(await request.json());
     const groq = getGroq();
-    const speech = await groq.audio.speech.create({
+    const { data: speech, response: groqResponse } = await groq.audio.speech.create({
       model: process.env.GROQ_TTS_MODEL || "canopylabs/orpheus-v1-english",
       voice: process.env.GROQ_TTS_VOICE || "hannah",
       input: text,
       response_format: "wav",
-    });
+    }).withResponse();
     const audio = await speech.arrayBuffer();
-    return new Response(audio, {
-      headers: {
-        "content-type": "audio/wav",
-        "content-length": String(audio.byteLength),
-        "cache-control": "no-store",
-      },
-    });
+    const responseHeaders = forwardGroqRateHeaders(groqResponse.headers);
+    responseHeaders.set("content-type", "audio/wav");
+    responseHeaders.set("content-length", String(audio.byteLength));
+    responseHeaders.set("cache-control", "no-store");
+    return new Response(audio, { headers: responseHeaders });
   } catch (error) {
     console.error("Speech generation error", error);
     const message = error instanceof Error ? error.message : "Speech generation failed.";

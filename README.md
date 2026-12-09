@@ -13,6 +13,7 @@ This repository is a functional local-first implementation for a college final-y
 - Explicit 15-state interview state machine with persisted resume/transcript recovery.
 - Turn-based audio capture, Groq Whisper transcription, browser speech synthesis, captions, and typed-answer fallback.
 - Spoken questions and follow-ups, a visible candidate subtitle panel, a ten-minute session limit, and a transcript-only conversation-interest signal that ends the session at 5%.
+- Live Groq quota visibility from response headers: organization-wide daily requests, per-minute tokens, remaining allowance, and reset countdowns.
 - Camera preview with optional participation, stream cleanup, echo cancellation, and noise suppression.
 - Evidence-bound structured assessment, “not assessed” handling, competency chart, transcript, and real client-generated PDF.
 - Protected `/admin` route, seeded sample job, job creation, expiring invitation-token generation, candidate view, and SQLite persistence.
@@ -173,11 +174,14 @@ flowchart TB
 | `POST` | `/api/resume` | Validate, extract, and optionally analyze resume |
 | `POST` | `/api/interview` | Generate one validated interview turn |
 | `POST` | `/api/transcribe` | Transcribe a bounded audio blob through Groq |
+| `POST` | `/api/speech` | Generate the female interviewer voice through Groq Orpheus |
 | `POST` | `/api/report` | Generate a validated evidence-bound assessment |
 | `POST` | `/api/auth/login` | Create an HttpOnly signed admin session |
 | `POST` | `/api/auth/logout` | Revoke the admin session cookie |
 
 All AI routes fail closed: malformed model JSON is rejected by Zod and no substitute score or question is fabricated.
+
+Groq-backed responses also expose the provider’s real rate-limit headers to the interview UI. Groq defines `x-ratelimit-limit-requests` as the organization’s requests-per-day allowance and `x-ratelimit-limit-tokens` as its tokens-per-minute allowance; their corresponding remaining and reset headers drive the live quota panel.
 
 ## Security and privacy
 

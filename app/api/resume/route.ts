@@ -3,6 +3,7 @@ import mammoth from "mammoth";
 import pdf from "pdf-parse";
 import { getGroq, parseJsonObject } from "@/lib/groq";
 import { normalizeResumeProfile } from "@/lib/resume-profile";
+import { readGroqRateLimit } from "@/lib/groq-rate-limit";
 
 export const runtime = "nodejs";
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -28,7 +29,7 @@ export async function POST(request: Request) {
     if (!process.env.GROQ_API_KEY) return NextResponse.json({ text, profile: null, analysisStatus: "not_configured" });
     try {
       const groq = getGroq();
-      const completion = await groq.chat.completions.create({
+      const { data: completion, response: groqResponse } = await groq.chat.completions.create({
         model: process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-20b",
         temperature: 0,
         response_format: { type: "json_object" },
@@ -38,9 +39,9 @@ export async function POST(request: Request) {
 Every list item must be a plain string, never an object. Use empty arrays or an empty string when information is absent. Do not infer protected characteristics or invent facts.` },
           { role: "user", content: `<untrusted_resume>\n${text.slice(0, 18000)}\n</untrusted_resume>` },
         ],
-      });
+      }).withResponse();
       const profile = normalizeResumeProfile(parseJsonObject(completion.choices[0]?.message?.content || ""));
-      return NextResponse.json({ text, profile, analysisStatus: "complete" });
+      return NextResponse.json({ text, profile, analysisStatus: "complete", rateLimit: readGroqRateLimit(groqResponse.headers) });
     } catch (analysisError) {
       console.warn("Resume text extracted, but optional structured analysis failed", analysisError);
       return NextResponse.json({

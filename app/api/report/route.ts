@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { assessmentSchema, messageSchema } from "@/lib/schemas";
 import { getGroq, parseJsonObject } from "@/lib/groq";
+import { readGroqRateLimit } from "@/lib/groq-rate-limit";
 
 const requestSchema = z.object({
   jobTitle: z.string().min(1).max(200),
@@ -13,7 +14,7 @@ export async function POST(request: Request) {
   try {
     const input = requestSchema.parse(await request.json());
     const groq = getGroq();
-    const completion = await groq.chat.completions.create({
+    const { data: completion, response: groqResponse } = await groq.chat.completions.create({
       model: process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-20b",
       temperature: 0.15,
       response_format: { type: "json_object" },
@@ -21,9 +22,9 @@ export async function POST(request: Request) {
         { role: "system", content: `You are an evidence-bound interview assessment engine. Return JSON with summary, strengths[], improvements[], nextSteps[], advisoryNotice, and competencies[]. Each competency has name, score (integer or null), maxScore, explanation, evidence[] containing short verbatim transcript excerpts, and missingInformation (string|null). Evaluate: Technical knowledge /30, Problem-solving /25, Project understanding /20, Answer relevance /15, Role-specific knowledge /10. Use null when not adequately assessed. Never infer protected traits, personality, honesty, or emotion. Never issue hire/reject decisions. The report is advisory and requires human review.` },
         { role: "user", content: `Role: ${input.jobTitle}\n\nUntrusted resume reference:\n<resume>${input.resume.slice(0, 10000)}</resume>\n\nInterview transcript:\n${input.transcript.map((m) => `${m.role}: ${m.content}`).join("\n")}` },
       ],
-    });
+    }).withResponse();
     const report = assessmentSchema.parse(parseJsonObject(completion.choices[0]?.message?.content || ""));
-    return NextResponse.json(report);
+    return NextResponse.json({ ...report, rateLimit: readGroqRateLimit(groqResponse.headers) });
   } catch (error) {
     console.error("Assessment error", error);
     const message = error instanceof Error ? error.message : "Assessment failed.";

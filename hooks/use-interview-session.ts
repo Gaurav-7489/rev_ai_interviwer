@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { createDeviceUtterance } from "@/lib/device-speech";
 import { readGroqRateLimit } from "@/lib/groq-rate-limit";
 import { type TranscriptTurn, useInterviewStore } from "@/store/interview";
 import { useAudioMeter } from "./use-audio-meter";
@@ -39,13 +40,20 @@ export function useInterviewSession() {
   const work = useRef<AbortController | null>(null);
   const reportPending = useRef(false);
   const timedOut = useRef(false);
+  const [interviewerAudio, setInterviewerAudio] = useState(true);
+  const interviewerAudioRef = useRef(true);
   const voice = useRef<AbortController | null>(null);
+  const voiceFinish = useRef<(() => void) | null>(null);
+  const voiceTimer = useRef(0);
   const audio = useRef<{ node: HTMLAudioElement; url: string } | null>(null);
   const audioMeter = useAudioMeter();
   const { start: startMeter, stop: stopMeter } = audioMeter;
 
   const stopVoice = useCallback(() => {
     voice.current?.abort();
+    voice.current = null;
+    voiceFinish.current = null;
+    window.clearTimeout(voiceTimer.current);
     window.speechSynthesis?.cancel();
     const playing = audio.current;
     if (playing) {
@@ -127,42 +135,54 @@ export function useInterviewSession() {
 
   const speak = useCallback((text: string, terminal = false) => {
     stopVoice();
+    if (!interviewerAudioRef.current) {
+      if (terminal) void finishInterview();
+      else setState("LISTENING", true);
+      return;
+    }
+
     const controller = new AbortController();
     voice.current = controller;
     setState("SPEAKING", true);
+    let fellBack = false;
     const finish = () => {
       if (controller.signal.aborted) return;
       stopVoice();
       if (terminal) void finishInterview();
       else setState("LISTENING", true);
     };
+    const unavailable = () => {
+      if (controller.signal.aborted) return;
+      setNotice("Voice playback is unavailable. You can read or replay the question.");
+      finish();
+    };
+    voiceFinish.current = finish;
 
     const browserVoice = () => {
-      if (controller.signal.aborted) return;
-      if (!("speechSynthesis" in window)) {
-        setNotice("Voice playback is unavailable. Follow the question in captions.");
-        finish();
-        return;
+      if (controller.signal.aborted || fellBack) return;
+      fellBack = true;
+      const playing = audio.current;
+      if (playing) {
+        playing.node.onended = null;
+        playing.node.onerror = null;
+        playing.node.pause();
+        URL.revokeObjectURL(playing.url);
+        audio.current = null;
+        stopMeter();
       }
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = .98;
-      utterance.pitch = 1.03;
-      const voices = window.speechSynthesis.getVoices();
-      utterance.voice = voices.find((v) => v.lang.toLowerCase().startsWith("en") && /samantha|zira|female|google uk english/i.test(v.name))
-        ?? voices.find((v) => v.lang.toLowerCase().startsWith("en"))
-        ?? null;
+      const utterance = createDeviceUtterance(text, true);
+      if (!utterance) { unavailable(); return; }
       utterance.onend = finish;
-      utterance.onerror = () => {
-        if (controller.signal.aborted) return;
-        setNotice("Voice playback is unavailable. Follow the question in captions.");
-        finish();
-      };
+      utterance.onerror = unavailable;
+      window.clearTimeout(voiceTimer.current);
+      voiceTimer.current = window.setTimeout(unavailable, Math.max(12000, text.length * 110));
       window.speechSynthesis.speak(utterance);
     };
 
     void (async () => {
       try {
-        const response = await jsonPost("/api/speech", { text }, controller.signal);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
+        const response = await jsonPost("/api/speech", { text }, signal);
         if (!response.ok) { browserVoice(); return; }
         const speechLimit = readGroqRateLimit(response.headers);
         if (speechLimit) setRateLimit(speechLimit);
@@ -172,20 +192,35 @@ export function useInterviewSession() {
         const node = new Audio(url) as HTMLAudioElement & { captureStream?: () => MediaStream };
         audio.current = { node, url };
         node.onended = finish;
+        node.onerror = browserVoice;
+        voiceTimer.current = window.setTimeout(browserVoice, Math.max(18000, text.length * 140));
         await node.play();
-        if (!controller.signal.aborted && node.captureStream) {
-          try { startMeter(node.captureStream()); } catch { /* Audio output can continue without metering. */ }
+        if (!controller.signal.aborted && !fellBack && node.captureStream) {
+          try { startMeter(node.captureStream()); } catch { /* Voice playback can run without metering. */ }
         }
       } catch {
-        if (audio.current && !controller.signal.aborted) {
-          audio.current.node.pause();
-          URL.revokeObjectURL(audio.current.url);
-          audio.current = null;
-        }
         browserVoice();
       }
     })();
-  }, [finishInterview, setRateLimit, setState, startMeter, stopVoice]);
+  }, [finishInterview, setRateLimit, setState, startMeter, stopMeter, stopVoice]);
+
+  const toggleInterviewerAudio = () => {
+    const next = !interviewerAudioRef.current;
+    interviewerAudioRef.current = next;
+    setInterviewerAudio(next);
+    if (!next) voiceFinish.current?.();
+  };
+
+  const replayQuestion = () => {
+    const { state, transcript } = useInterviewStore.getState();
+    if (state !== "LISTENING" || recorder.current) return;
+    const latest = [...transcript].reverse().find((turn) => turn.role === "assistant");
+    if (latest) {
+      interviewerAudioRef.current = true;
+      setInterviewerAudio(true);
+      speak(latest.content);
+    }
+  };
 
   const callInterviewer = useCallback(async (messages: TranscriptTurn[]) => {
     if (work.current) return;
@@ -414,5 +449,6 @@ export function useInterviewSession() {
     store, seatEntered, camera, cameraBlocked, micStatus, recording, notice, setNotice, retry,
     secondsRemaining, level: audioMeter.level, endedWithoutReport, allowMedia, requestCamera, testMic,
     recordAnswer, upload, enterSeat, submitAnswer, recover, finishInterview, newInterview,
+    interviewerAudio, toggleInterviewerAudio, replayQuestion,
   };
 }

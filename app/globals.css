@@ -309,3 +309,9 @@ input::placeholder, textarea::placeholder { color: #aaa49b; }
 }
 
 .studio-credit { display: inline-flex; align-items: center; gap: 5px; margin-top: 16px; color: var(--muted); font-size: .75rem; text-decoration: underline; text-underline-offset: .2em; }
+
+.header-audio { display: flex; align-items: center; justify-content: flex-end; gap: clamp(6px, 1.25vw, 16px); }
+.header-audio .icon-only { color: #3b4437; border-color: #2623242d; min-height: 38px; min-width: 38px; }
+.caption-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.caption-replay { min-width: 28px; min-height: 28px; padding: 3px; color: var(--accent); }
+.voice-guide-note { color: var(--muted); font-size: .73rem; }

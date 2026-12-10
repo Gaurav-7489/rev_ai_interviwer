@@ -16,7 +16,7 @@ The real-time room and still renders were authored specifically for this project
 
 The GLB uses Draco geometry compression, with a decoder served locally. The render loop runs on demand and camera parallax stops for the interview. Adaptive scene quality lowers pixel ratio on narrow or touch viewports and during sustained high frame cost. The lightweight setting also disables shadows and antialiasing. The interview studio loads independently, with a lighter frame rate and pixel ratio for compact screens. Reduced motion, graphics failure, and the still option use matching pre-rendered WebP images.
 
-The interviewer uses an adapted human scan with a movable head and jaw. The model turns and nods during listening and review. Actual audio amplitude moves the jaw during provider speech when the browser can read the waveform. Browser speech synthesis does not expose PCM to the page. Credits are bundled in `public/scenes/studio/ATTRIBUTION.txt`.
+Maya is a fictional female 3D interviewer built from CC0 MakeHuman assets. She blinks and moves her head as the session progresses. Actual audio amplitude moves the jaw during provider speech when the browser can read the waveform. Groq Orpheus Hannah voices the interviewer by default, with the device voice as a fallback. The candidate journey uses device speech for optional guidance, while assessment reading begins on request. Browser speech synthesis does not expose audio samples to the page. Credits are bundled in `public/scenes/studio/ATTRIBUTION.txt`.
 
 ## HR and recovery
 

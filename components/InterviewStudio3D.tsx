@@ -4,6 +4,7 @@ import { Component, Suspense, useEffect, useLayoutEffect, useMemo, useRef, type 
 import { Environment, Lightformer, useGLTF } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { MathUtils, Mesh, Object3D } from "three";
+import { clone } from "three/addons/utils/SkeletonUtils.js";
 
 export type StudioPose = "idle" | "reviewing" | "speaking";
 
@@ -16,6 +17,7 @@ type StudioProps = {
 };
 
 const modelUrl = "/scenes/studio/live-interviewer.glb";
+const setUrl = "/scenes/studio/studio-set.glb";
 const decoder = "/scenes/draco/";
 
 class StudioBoundary extends Component<{ children: ReactNode; onFailure: () => void }, { failed: boolean }> {
@@ -26,15 +28,17 @@ class StudioBoundary extends Component<{ children: ReactNode; onFailure: () => v
 }
 
 function StudioModel({ pose, speechLevel, lightweight, onReady, onFailure }: StudioProps) {
-  const { scene } = useGLTF(modelUrl, decoder, false);
+  const { scene } = useGLTF(modelUrl, false, true);
+  const set = useGLTF(setUrl, decoder, false);
   const { camera, gl, invalidate } = useThree();
-  const model = useMemo(() => scene.clone(true), [scene]);
+  const model = useMemo(() => clone(scene), [scene]);
+  const room = useMemo(() => set.scene.clone(true), [set.scene]);
   const actor = useRef<Object3D>(null);
   const ready = useRef(false);
 
   useLayoutEffect(() => {
-    camera.position.set(0, 1.31, 1.79);
-    camera.lookAt(0, 1.21, 0);
+    camera.position.set(.055, 1.36, 1.70);
+    camera.lookAt(0, 1.23, 0);
     invalidate();
   }, [camera, invalidate]);
 
@@ -56,8 +60,7 @@ function StudioModel({ pose, speechLevel, lightweight, onReady, onFailure }: Stu
   useFrame(({ clock }, delta) => {
     const group = actor.current;
     if (!group) return;
-    const tilt = group.getObjectByName("HeadPivot");
-    const face = group.getObjectByName("InterviewerFace");
+    const tilt = group.getObjectByName("head");
     const time = clock.elapsedTime;
     const step = 1 - Math.exp(-Math.min(delta, .1) * 9);
     if (tilt) {
@@ -67,31 +70,32 @@ function StudioModel({ pose, speechLevel, lightweight, onReady, onFailure }: Stu
       tilt.rotation.z = MathUtils.lerp(tilt.rotation.z, Math.sin(time * .65 + .3) * .012, step);
     }
     const blinkPhase = (time + 1.7) % 4.85;
-    const blink = blinkPhase < .15 ? Math.sin(blinkPhase / .15 * Math.PI) : 0;
-    for (const side of ["L", "R"]) {
-      const eye = group.getObjectByName(`EyePivot${side}`);
-      if (eye) eye.scale.y = 1 - blink * .94;
-    }
-    if (face instanceof Mesh && face.morphTargetInfluences) {
-      const smile = face.morphTargetDictionary?.Smile;
-      if (smile !== undefined) {
-        const expression = pose === "idle" ? .72 : .22;
-        face.morphTargetInfluences[smile] = MathUtils.lerp(face.morphTargetInfluences[smile] ?? 0, expression, step);
+    const blink = blinkPhase < .17 ? Math.sin(blinkPhase / .17 * Math.PI) : 0;
+    const smile = pose === "idle" ? .16 : .06;
+    const jaw = pose === "speaking" ? MathUtils.clamp(speechLevel * 1.45, 0, .78) : 0;
+    group.traverse((node) => {
+      if (!(node instanceof Mesh) || !node.morphTargetDictionary || !node.morphTargetInfluences) return;
+      for (const [name, target] of [
+        ["eyeBlinkLeft", blink], ["eyeBlinkRight", blink],
+        ["mouthSmileLeft", smile], ["mouthSmileRight", smile], ["jawOpen", jaw],
+      ] as const) {
+        const index = node.morphTargetDictionary[name];
+        if (index !== undefined) {
+          node.morphTargetInfluences[index] = name.startsWith("eyeBlink")
+            ? target : MathUtils.lerp(node.morphTargetInfluences[index] ?? 0, target, step);
+        }
       }
-      const index = face.morphTargetDictionary?.JawOpen;
-      if (index !== undefined) {
-        // A browser voice may provide no waveform. In that case, keep the jaw at rest.
-        const opening = pose === "speaking" ? MathUtils.clamp(speechLevel * 1.65, 0, 1) : 0;
-        face.morphTargetInfluences[index] = MathUtils.lerp(face.morphTargetInfluences[index] ?? 0, opening, step);
-      }
-    }
+    });
     if (!ready.current) {
       ready.current = true;
       requestAnimationFrame(onReady);
     }
   });
 
-  return <primitive ref={actor} object={model} dispose={null} />;
+  return <>
+    <primitive object={room} dispose={null} />
+    <primitive ref={actor} object={model} dispose={null} />
+  </>;
 }
 
 export function InterviewStudio3D(props: StudioProps) {
@@ -105,7 +109,7 @@ export function InterviewStudio3D(props: StudioProps) {
     >
       <color attach="background" args={["#262324"]} />
       <hemisphereLight args={["#e7e5db", "#716556", 1.3]} />
-      <directionalLight position={[-1.16, 2.16, 1.70]} color="#ffe3c8" intensity={1.28} />
+      <directionalLight position={[-1.16, 2.16, 1.70]} color="#ffe3c8" intensity={1.12} />
       <pointLight position={[.60, 1.57, 1.13]} color="#e4edff" intensity={5} distance={4} />
       <pointLight position={[1.1, 1.76, -.57]} color="#ffda9e" intensity={14} distance={3.1} />
       <pointLight position={[-.65, 1.95, -.77]} color="#fff4df" intensity={11} distance={3.2} />

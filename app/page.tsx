@@ -3,19 +3,20 @@
 import Link from "next/link";
 import {
   ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Camera, CameraOff, Captions, Check, CircleStop, Clock3,
-  FileText, Keyboard, LoaderCircle, LockKeyhole, Mic, Pause, Play, Send, Settings2, Upload, X,
+  FileText, Keyboard, LoaderCircle, LockKeyhole, Mic, Pause, Play, Send, Settings2, Upload, Volume2, VolumeX, X,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Brand } from "@/components/Brand";
 import { InterviewDialog } from "@/components/InterviewDialog";
 import { RoomBackdrop, type SceneMode } from "@/components/RoomBackdrop";
 import { jobTitle, useInterviewSession } from "@/hooks/use-interview-session";
+import { useVoiceGuide } from "@/hooks/use-voice-guide";
 import type { InterviewState } from "@/lib/interview-machine";
 
 const labels: Record<InterviewState, string> = {
   IDLE: "Ready for setup", RESUME_UPLOADING: "Uploading résumé", RESUME_PROCESSING: "Reading your résumé",
   READY: "Ready to begin", GREETING: "Preparing your welcome", LISTENING: "Your turn",
-  TRANSCRIBING: "Transcribing your answer", THINKING: "Preparing the next question", SPEAKING: "Interviewer speaking",
+  TRANSCRIBING: "Transcribing your answer", THINKING: "Preparing the next question", SPEAKING: "Maya is speaking",
   PAUSED: "Interview paused", RECONNECTING: "Reconnecting", COMPLETING: "Ending interview",
   REPORT_GENERATING: "Preparing assessment", COMPLETED: "Interview complete", ERROR: "Action needed",
 };
@@ -23,6 +24,9 @@ const labels: Record<InterviewState, string> = {
 type DialogKind = "settings" | "end" | "media";
 
 const subscribe = () => () => {};
+const receptionGuide = "Welcome to AI HR. Prepare your résumé, then start your interview with Maya. You can speak or type your answers.";
+const preparationGuide = "Allow résumé processing and upload your file. Check your microphone if you want to speak. The camera is optional.";
+
 function hasReport() {
   try { return Boolean(sessionStorage.getItem("ai-hr-report")); }
   catch { return false; }
@@ -44,6 +48,9 @@ function CameraPreview({ stream, blocked }: { stream: MediaStream | null; blocke
 
 export default function InterviewPage() {
   const session = useInterviewSession();
+  const { say, stop: stopGuide, reading, unavailable } = useVoiceGuide();
+  const [guideEnabled, setGuideEnabled] = useState(true);
+  const guideEvent = useRef("");
   const { store, seatEntered, camera, recording } = session;
   const { state, transcript, resumeName, resumeText, startedAt, error } = store;
   const [preparing, setPreparing] = useState(false);
@@ -86,6 +93,26 @@ export default function InterviewPage() {
     if (element) element.scrollTop = element.scrollHeight;
   }, [transcript, transcriptOpen]);
 
+  useEffect(() => {
+    if (!guideEnabled || recording || state === "SPEAKING" || state === "GREETING" || state === "THINKING") {
+      stopGuide();
+      return;
+    }
+    let message = "";
+    if (preparing && !seatEntered && state === "READY" && resumeName) {
+      message = "Your résumé is ready. Start the interview when you are ready.";
+    } else if (seatEntered && state === "PAUSED") {
+      message = "Interview paused. Choose resume when you are ready.";
+    } else if (seatEntered && state === "REPORT_GENERATING") {
+      message = "The interview has ended. Your advisory assessment is being prepared.";
+    } else if (seatEntered && state === "COMPLETED" && session.endedWithoutReport) {
+      message = "The interview has ended. No assessment was generated because no answer was submitted.";
+    }
+    if (guideEvent.current === message) return;
+    guideEvent.current = message;
+    if (message) say(message);
+  }, [guideEnabled, preparing, recording, resumeName, say, seatEntered, session.endedWithoutReport, state, stopGuide]);
+
   const updateMedia = (allowed: boolean) => {
     setMedia(allowed);
     session.allowMedia(allowed);
@@ -95,6 +122,7 @@ export default function InterviewPage() {
     image.src = "/scenes/studio/still.webp";
     setSkipApproach(skip);
     setPreparing(true);
+    if (guideEnabled) say(preparationGuide);
   };
   const answerWithText = (event: FormEvent) => {
     event.preventDefault();
@@ -103,10 +131,11 @@ export default function InterviewPage() {
   const controlMedia = (device: "mic" | "camera") => {
     if (!media) { setDialog("media"); return; }
     if (device === "camera") void session.requestCamera();
-    else if (seatEntered) void session.recordAnswer();
+    else if (seatEntered) { stopGuide(); void session.recordAnswer(); }
     else void session.testMic();
   };
   const restart = () => {
+    stopGuide();
     session.newInterview();
     setPreparing(false);
     setSkipApproach(false);
@@ -131,7 +160,13 @@ export default function InterviewPage() {
           <li aria-current={view === "preparation" ? "step" : undefined}>Preparation</li>
           <li aria-current={view === "interview" ? "step" : undefined}>Interview</li>
         </ol>
-        {seatEntered ? <div className="session-time" title="Time remaining"><Clock3 size={15} /><span aria-label={`Time remaining ${time}`}>{time}</span></div>
+        {seatEntered ? <div className="header-audio">
+          <div className="session-time" title="Time remaining"><Clock3 size={15} /><span aria-label={`Time remaining ${time}`}>{time}</span></div>
+          <button type="button" className="icon-only" title={session.interviewerAudio ? "Mute Maya" : "Unmute Maya"} aria-label={session.interviewerAudio ? "Mute Maya" : "Unmute Maya"}
+            onClick={() => { stopGuide(); if (session.interviewerAudio) setCaptions(true); session.toggleInterviewerAudio(); }}>
+            {session.interviewerAudio ? <Volume2 size={17} /> : <VolumeX size={17} />}
+          </button>
+        </div>
           : <Link className="header-link" href="/admin">HR workspace <ArrowUpRight size={14} /></Link>}
       </header>
 
@@ -149,6 +184,9 @@ export default function InterviewPage() {
               {previousSession ? "Resume setup" : savedReport ? "Interview setup" : "Enter reception"} <ArrowRight size={17} />
             </button>
             <button className="button button--quiet" onClick={() => prepare(true)}>Skip introduction</button>
+            <button className="button button--quiet" type="button" onClick={() => reading ? stopGuide() : say(receptionGuide)}>
+              <Volume2 size={16} /> {reading ? "Stop guide" : "Hear instructions"}
+            </button>
           </div>
           <div className="reception-role"><ArrowDownRight size={15} /><span>{jobTitle}</span></div>
         </div>}
@@ -158,7 +196,7 @@ export default function InterviewPage() {
             <button className="button button--quiet back-link" onClick={() => setPreparing(false)}><ArrowLeft size={15} /> Reception</button>
             <p className="eyebrow"><span /> Interview preparation</p>
             <h1 id="setup-title" ref={candidateHeading} tabIndex={-1}>Take a moment.</h1>
-            <p className="setup-description">Your résumé helps the AI interviewer ask questions relevant to this role.</p>
+            <p className="setup-description">Your résumé helps Maya ask questions relevant to this role.</p>
             <label className={`upload-field ${resumeText ? "upload-field--ready" : ""} ${!privacy || taskBusy ? "upload-field--disabled" : ""}`}>
               <input type="file" aria-label="Upload résumé" accept=".pdf,.docx,.txt" disabled={!privacy || taskBusy || previousSession}
                 onChange={(event) => { void session.upload(event.target.files?.[0]); event.target.value = ""; }} />
@@ -179,7 +217,7 @@ export default function InterviewPage() {
             </div>
             {(error && !previousSession || session.notice) && <p className="inline-notice" role="status">{error && !previousSession ? error : session.notice}</p>}
             <div className="setup-actions">
-              <button className="button button--primary" onClick={session.enterSeat} disabled={!privacy || !resumeText || taskBusy && !previousSession}>
+              <button className="button button--primary" onClick={() => { stopGuide(); session.enterSeat(); }} disabled={!privacy || !resumeText || taskBusy && !previousSession}>
                 {previousSession ? "Resume interview" : "Start interview"} <ArrowRight size={17} />
               </button>
               {resumeText && <button className="button button--quiet" onClick={discardSaved}>{previousSession ? "Discard saved session" : "Remove résumé"}</button>}
@@ -203,7 +241,13 @@ export default function InterviewPage() {
               <p>{error}</p>
               <button className="button button--primary" onClick={session.recover}>{session.retry === "answer" ? "Return to answer" : session.retry === "report" ? "Retry assessment" : "Retry interview turn"}</button>
             </section> : session.notice ? <div className="session-message" role="status"><p>{session.notice}</p><button className="icon-only" aria-label="Dismiss notice" onClick={() => session.setNotice("")}><X size={17} /></button></div> : null}
-            {captions && turn && <div className="interviewer-caption" aria-live="polite"><span>AI interviewer</span><p>{turn.content}</p></div>}
+            {captions && turn && <div className="interviewer-caption">
+              <div className="caption-heading"><span>Maya · AI interviewer</span>
+                <button type="button" className="icon-only caption-replay" aria-label="Replay question" title="Replay question"
+                  onClick={() => { stopGuide(); session.replayQuestion(); }} disabled={state !== "LISTENING" || recording}><Volume2 size={15} /></button>
+              </div>
+              <p aria-live="polite">{turn.content}</p>
+            </div>}
             <nav className="interview-dock" aria-label="Interview controls">
               <button type="button" className="dock-answer" disabled={state !== "LISTENING" && !recording} onClick={() => controlMedia("mic")}>
                 {recording ? <CircleStop size={20} /> : <Mic size={20} />}<span>{recording ? "Stop & send" : "Answer"}</span>
@@ -224,7 +268,7 @@ export default function InterviewPage() {
           {transcriptOpen && <aside className="transcript-panel" id="transcript-panel" aria-labelledby="transcript-title">
             <header><h2 id="transcript-title">Transcript</h2><button className="icon-only" onClick={() => setTranscriptOpen(false)} aria-label="Close transcript"><X size={20} /></button></header>
             <div className="transcript-scroll" ref={transcriptScroll} tabIndex={0}>
-              {transcript.length ? transcript.map((item, i) => <div key={i}><span>{item.role === "assistant" ? "AI interviewer" : "You"}</span><p>{item.content}</p></div>) : <p>Your conversation will appear here.</p>}
+              {transcript.length ? transcript.map((item, i) => <div key={i}><span>{item.role === "assistant" ? "Maya · AI interviewer" : "You"}</span><p>{item.content}</p></div>) : <p>Your conversation will appear here.</p>}
             </div>
             <form onSubmit={answerWithText}>
               <label htmlFor="typed-answer">Type an answer</label>
@@ -248,6 +292,7 @@ export default function InterviewPage() {
         <span><LockKeyhole size={13} /> Private candidate session</span>
         {!seatEntered && <span className="footer-instruction">Camera optional <i /> Typed answers available</span>}
         <button className="button button--quiet" onClick={() => setDialog("settings")}><Settings2 size={16} /> Scene settings</button>
+        {unavailable && <span className="voice-guide-note" role="status">Device voice unavailable</span>}
       </footer>
 
       {dialog && <InterviewDialog onClose={() => setDialog(null)} title={dialog === "end" ? "End your interview?" : dialog === "media" ? "Allow media access?" : "Scene settings"}>
@@ -259,6 +304,7 @@ export default function InterviewPage() {
           <div className="dialog-actions"><button className="button button--outline" onClick={() => setDialog(null)}>Keep media off</button><button className="button button--primary" onClick={() => { updateMedia(true); setDialog(null); }}>Allow requests</button></div>
         </> : <>
           <label className="setting-select">Scene detail<select value={mode} onChange={(event) => setMode(event.target.value as SceneMode)}><option value="auto">Adaptive 3D</option><option value="low">Lightweight 3D</option><option value="still">Still studio</option></select></label>
+          <label className="setting-check"><input type="checkbox" checked={guideEnabled} onChange={(event) => { setGuideEnabled(event.target.checked); if (!event.target.checked) stopGuide(); }} /> Spoken setup and status guidance</label>
           <label className="setting-check"><input type="checkbox" checked={motionEnabled} disabled={systemReduced || mode === "still"} onChange={(event) => setMotion(event.target.checked)} /> Scene animation</label>
           {(seatEntered || preparing) && <label className="setting-check"><input type="checkbox" checked={media} disabled={!privacy || completing} onChange={(event) => updateMedia(event.target.checked)} /> Allow media requests</label>}
           <a className="studio-credit" href="/scenes/studio/ATTRIBUTION.txt" target="_blank" rel="noreferrer">3D model credits <ArrowUpRight size={13} /></a>

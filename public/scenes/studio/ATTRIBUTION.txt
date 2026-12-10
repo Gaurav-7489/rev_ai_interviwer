@@ -1,14 +1,15 @@
-AI HR Live Interview Studio
+AI HR Interview Studio
 
-Human head derived from “Infinite, 3D Head Scan” by Lee Perry-Smith.
-Model and skin maps distributed by Morgan McGuire and Guedis Cardenas;
-FBX adaptation by Keijiro Takahashi.
+Maya is a fictional interviewer. Her 3D character is adapted from the CC0
+MakeHuman assets distributed by the VRM Avatar Maker project and MPFB 2.
 
-Source: https://github.com/keijiro/InfiniteScan
-License: Creative Commons Attribution 3.0 Unported
-https://creativecommons.org/licenses/by/3.0/
+https://github.com/ffunch/vrm-avatar-maker/blob/main/ASSETS.md
+https://creativecommons.org/publicdomain/zero/1.0/
 
-AI HR adapted the scan for seated framing, created the eyes,
-articulated head and jaw, body, clothing, studio, and lighting, and optimized
-the mesh and textures for web delivery. The studio and still are original
-AI HR assets. The Sketchfab Interview Setup was used as a visual reference.
+The model combines the MakeHuman team's body, skin, eyes, eyelashes, brows,
+and office outfit with MRT's blunt bob. AI HR configured and posed the
+character for seated interviews, retained facial controls for expression
+and speech motion, and optimized the model for web delivery.
+
+AI HR authored the studio furnishings and lighting. The Sketchfab Interview
+Setup served as a visual reference for the studio.

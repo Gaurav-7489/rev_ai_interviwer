@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { CalendarDays, ChevronRight, ClipboardCheck, LogOut, Plus, Users } from "lucide-react";
+import { ListenButton } from "@/components/ListenButton";
 import { Brand } from "@/components/Brand";
 import { ProviderDiagnostics } from "@/components/ProviderDiagnostics";
 import { cookieName, verifyAdminToken } from "@/lib/auth";
@@ -36,9 +37,9 @@ export default async function AdminPage() {
     db.interviewInvitation.findMany({ include: { job: true }, orderBy: { createdAt: "desc" }, take: 8 }),
   ]);
   return <main className="admin-page">
-    <header className="workspace-top"><Brand /><form action="/api/auth/logout" method="post">
+    <header className="workspace-top"><Brand /><div className="header-audio"><ListenButton text="This is the recruitment workspace. Review open roles, invitations, and candidate evidence. Hiring decisions remain with your team." /><form action="/api/auth/logout" method="post">
       <button className="button button--quiet"><LogOut size={16} /> Sign out</button>
-    </form></header>
+    </form></div></header>
     <div className="workspace-layout">
       <aside className="workspace-nav">
         <nav aria-label="Recruitment workspace">

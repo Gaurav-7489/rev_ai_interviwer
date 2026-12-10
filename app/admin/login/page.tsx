@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, LockKeyhole } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { ListenButton } from "@/components/ListenButton";
 import { Brand } from "@/components/Brand";
 
 export default function AdminLogin() {
@@ -41,6 +42,7 @@ export default function AdminLogin() {
         <p className="eyebrow"><LockKeyhole size={14} /> Staff access</p>
         <h1>HR workspace.</h1>
         <p>Sign in to manage roles, invitations, and candidate review.</p>
+        <ListenButton text="Sign in with your administrator email and password to open the recruitment workspace." />
         <label>Email<input name="email" type="email" autoComplete="username" required /></label>
         <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
         {error && <p className="form-error" role="alert">{error}</p>}

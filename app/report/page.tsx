@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import Link from "next/link";
 import { ArrowLeft, Download, RotateCcw, ShieldCheck } from "lucide-react";
+import { ListenButton } from "@/components/ListenButton";
 import { Brand } from "@/components/Brand";
 import { assessmentSchema } from "@/lib/schemas";
 import { useInterviewStore } from "@/store/interview";
@@ -76,6 +77,7 @@ export default function ReportPage() {
       <header className="page-heading report-heading">
         <div><p className="eyebrow"><span /> Advisory assessment</p><h1>Interview assessment.</h1><p>Junior Software Developer</p></div>
         <div className="report-actions"><button className="button button--primary" onClick={() => void download()}><Download size={16} /> Download PDF</button>
+          <ListenButton label="Listen to summary" text={report.summary} />
           <Link className="button button--outline" href="/" onClick={nextInterview}><RotateCcw size={15} /> New interview</Link></div>
       </header>
       <div className="report-advisory"><ShieldCheck size={20} /><p>{report.advisoryNotice}</p></div>

@@ -1,35 +1,113 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import Link from "next/link";
-import { Download, RotateCcw, ShieldCheck } from "lucide-react";
-import { jsPDF } from "jspdf";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { ArrowLeft, Download, RotateCcw, ShieldCheck } from "lucide-react";
+import { Brand } from "@/components/Brand";
+import { assessmentSchema } from "@/lib/schemas";
 import { useInterviewStore } from "@/store/interview";
 
-type Report = {
-  summary: string; strengths: string[]; improvements: string[]; nextSteps: string[]; advisoryNotice: string;
-  competencies: Array<{ name: string; score: number | null; maxScore: number; explanation: string; evidence: string[]; missingInformation: string | null }>;
-};
+const subscribe = () => () => {};
+function readReport() {
+  try { return sessionStorage.getItem("ai-hr-report"); }
+  catch { return null; }
+}
 
 export default function ReportPage() {
-  const [report, setReport] = useState<Report | null>(null);
-  const transcript = useInterviewStore((s) => s.transcript);
-  const reset = useInterviewStore((s) => s.reset);
-  useEffect(() => { const frame = requestAnimationFrame(() => { const saved = sessionStorage.getItem("ai-hr-report"); if (saved) setReport(JSON.parse(saved)); }); return () => cancelAnimationFrame(frame); }, []);
-  const download = () => {
+  const source = useSyncExternalStore(subscribe, readReport, () => undefined);
+  const transcript = useInterviewStore((state) => state.transcript);
+  const reset = useInterviewStore((state) => state.reset);
+  const parsed = (() => {
+    try { return source ? assessmentSchema.safeParse(JSON.parse(source)) : null; }
+    catch { return null; }
+  })();
+  const report = parsed?.success ? parsed.data : null;
+
+  async function download() {
     if (!report) return;
+    const { jsPDF } = await import("jspdf");
     const doc = new jsPDF({ unit: "pt", format: "a4" });
+    const left = 48;
+    const bottom = 770;
     let y = 58;
-    doc.setFont("helvetica", "bold"); doc.setFontSize(22); doc.text("AI HR — Interview assessment", 48, y); y += 30;
-    doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(90); doc.text("Advisory report · human review required", 48, y); y += 28;
-    const write = (heading: string, body: string) => { if (y > 720) { doc.addPage(); y = 55; } doc.setTextColor(28); doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.text(heading, 48, y); y += 18; doc.setFont("helvetica", "normal"); doc.setFontSize(10); const lines = doc.splitTextToSize(body, 500); doc.text(lines, 48, y); y += lines.length * 13 + 17; };
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(22);
+    doc.text("AI HR — Interview assessment", left, y);
+    y += 26;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(10);
+    const write = (heading: string, body: string) => {
+      if (y > bottom - 40) { doc.addPage(); y = 55; }
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(13);
+      doc.text(heading, left, y);
+      y += 18;
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(10);
+      const lines: string[] = doc.splitTextToSize(body, 495);
+      for (const line of lines) {
+        if (y > bottom) { doc.addPage(); y = 55; }
+        doc.text(line, left, y);
+        y += 13;
+      }
+      y += 16;
+    };
+    write("Advisory notice", report.advisoryNotice);
     write("Summary", report.summary);
-    report.competencies.forEach((c) => write(`${c.name}: ${c.score ?? "Not assessed"}${c.score === null ? "" : `/${c.maxScore}`}`, `${c.explanation}\nEvidence: ${c.evidence.join(" · ") || "None"}${c.missingInformation ? `\nMissing: ${c.missingInformation}` : ""}`));
-    write("Strengths", report.strengths.join("\n• ")); write("Areas to improve", report.improvements.join("\n• ")); write("Next steps", report.nextSteps.join("\n• "));
+    for (const item of report.competencies) {
+      const score = item.score === null ? "Not assessed" : `${item.score}/${item.maxScore}`;
+      const evidence = item.evidence.length ? item.evidence.join("\n") : "No transcript evidence listed.";
+      write(`${item.name} — ${score}`, `${item.explanation}\nEvidence: ${evidence}${item.missingInformation ? `\nMissing information: ${item.missingInformation}` : ""}`);
+    }
+    write("Strengths", report.strengths.join("\n"));
+    write("Areas to improve", report.improvements.join("\n"));
+    write("Suggested next steps", report.nextSteps.join("\n"));
     doc.save("ai-hr-interview-report.pdf");
+  }
+
+  const nextInterview = () => {
+    reset();
+    sessionStorage.removeItem("ai-hr-report");
   };
-  if (!report) return <main className="report-empty"><ShieldCheck size={30} /><h1>No generated report in this browser</h1><p>Complete an interview first. AI HR does not invent a report when provider-backed assessment is unavailable.</p><Link href="/">Return to interview room</Link></main>;
-  const chart = report.competencies.map((c) => ({ name: c.name, score: c.score, max: c.maxScore }));
-  return <main className="report-page"><header className="report-head"><div><div className="brand">AI <span>HR.</span></div><h1>Interview assessment</h1><p>Evidence-led review for Junior Software Developer</p></div><div className="report-actions"><button onClick={download}><Download size={16} /> Download PDF</button><Link href="/" onClick={() => reset()}><RotateCcw size={16} /> New interview</Link></div></header><section className="advisory"><ShieldCheck size={20} /><span>{report.advisoryNotice}</span></section><section className="report-grid"><article className="report-summary"><h2>Summary</h2><p>{report.summary}</p><div className="chart" aria-label="Competency score chart"><ResponsiveContainer width="100%" height={280}><BarChart data={chart} layout="vertical" margin={{ left: 18, right: 18 }}><CartesianGrid strokeDasharray="3 3" horizontal={false} /><XAxis type="number" domain={[0, 30]} hide /><YAxis dataKey="name" type="category" width={120} tick={{ fontSize: 11 }} /><Tooltip /><Bar dataKey="score" fill="#376d57" radius={[0, 6, 6, 0]} /></BarChart></ResponsiveContainer></div></article><div className="report-lists"><article><h2>Strengths</h2><ul>{report.strengths.map((item) => <li key={item}>{item}</li>)}</ul></article><article><h2>Areas to improve</h2><ul>{report.improvements.map((item) => <li key={item}>{item}</li>)}</ul></article><article><h2>Suggested next steps</h2><ul>{report.nextSteps.map((item) => <li key={item}>{item}</li>)}</ul></article></div></section><section className="competency-list"><h2>Competency evidence</h2>{report.competencies.map((c) => <article key={c.name}><div className="score"><strong>{c.score ?? "—"}</strong><span>{c.score === null ? "Not assessed" : `of ${c.maxScore}`}</span></div><div><h3>{c.name}</h3><p>{c.explanation}</p>{c.evidence.length > 0 && <blockquote>“{c.evidence.join("” · “")}”</blockquote>}{c.missingInformation && <small>Missing information: {c.missingInformation}</small>}</div></article>)}</section><section className="transcript-report"><h2>Interview transcript</h2>{transcript.map((turn, i) => <p key={i}><strong>{turn.role === "assistant" ? "AI HR" : "Candidate"}</strong>{turn.content}</p>)}</section></main>;
+
+  return <main className="report-page">
+    <header className="workspace-top"><Brand /><Link className="header-link" href="/"><ArrowLeft size={14} /> Candidate reception</Link></header>
+    {report ? <div className="report-content">
+      <header className="page-heading report-heading">
+        <div><p className="eyebrow"><span /> Advisory assessment</p><h1>Interview assessment.</h1><p>Junior Software Developer</p></div>
+        <div className="report-actions"><button className="button button--primary" onClick={() => void download()}><Download size={16} /> Download PDF</button>
+          <Link className="button button--outline" href="/" onClick={nextInterview}><RotateCcw size={15} /> New interview</Link></div>
+      </header>
+      <div className="report-advisory"><ShieldCheck size={20} /><p>{report.advisoryNotice}</p></div>
+      <section className="report-overview">
+        <div><h2>Summary</h2><p>{report.summary}</p></div>
+        <div><h2>Competency scores</h2><ul className="score-bars">
+          {report.competencies.map((item) => <li key={item.name}>
+            <div><span>{item.name}</span><strong>{item.score === null ? "Not assessed" : `${item.score} / ${item.maxScore}`}</strong></div>
+            {item.score !== null && <meter min={0} max={item.maxScore} value={Math.min(item.score, item.maxScore)} aria-label={item.name} />}
+          </li>)}
+        </ul></div>
+      </section>
+      <div className="report-review">
+        {([["Strengths", report.strengths], ["Areas to improve", report.improvements], ["Suggested next steps", report.nextSteps]] as const).map(([label, items]) =>
+          <section key={label}><h2>{label}</h2>{items.length ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>No findings recorded.</p>}</section>)}
+      </div>
+      <section className="report-evidence">
+        <h2>Competency evidence</h2>
+        {report.competencies.map((item) => <article key={item.name}>
+          <div><h3>{item.name}</h3><span>{item.score === null ? "Not assessed" : `${item.score} / ${item.maxScore}`}</span></div>
+          <div><p>{item.explanation}</p>{item.evidence.map((quote, index) => <blockquote key={index}>“{quote}”</blockquote>)}
+            {item.missingInformation && <small>Missing information: {item.missingInformation}</small>}</div>
+        </article>)}
+      </section>
+      <section className="report-transcript"><h2>Interview transcript</h2>
+        {transcript.map((turn, index) => <div key={index}><strong>{turn.role === "assistant" ? "AI interviewer" : "Candidate"}</strong><p>{turn.content}</p></div>)}
+      </section>
+    </div> : <section className="report-empty">
+      <ShieldCheck size={25} />
+      <h1>{source === undefined ? "Opening assessment…" : "No assessment available."}</h1>
+      <p>Complete an interview to see its advisory assessment in this browser.</p>
+      <Link className="button button--primary" href="/"><ArrowLeft size={16} /> Return to reception</Link>
+    </section>}
+  </main>;
 }

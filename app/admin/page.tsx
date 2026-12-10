@@ -2,6 +2,8 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { CalendarDays, ChevronRight, ClipboardCheck, LogOut, Plus, Users } from "lucide-react";
+import { Brand } from "@/components/Brand";
+import { ProviderDiagnostics } from "@/components/ProviderDiagnostics";
 import { cookieName, verifyAdminToken } from "@/lib/auth";
 import { db } from "@/lib/db";
 
@@ -33,5 +35,76 @@ export default async function AdminPage() {
     db.candidate.findMany({ include: { job: true, sessions: true }, orderBy: { createdAt: "desc" }, take: 12 }),
     db.interviewInvitation.findMany({ include: { job: true }, orderBy: { createdAt: "desc" }, take: 8 }),
   ]);
-  return <main className="admin-page"><aside className="admin-nav"><div className="brand">AI <span>HR.</span></div><nav><a className="active" href="#overview"><ClipboardCheck size={17} /> Overview</a><a href="#jobs"><Plus size={17} /> Job openings</a><a href="#candidates"><Users size={17} /> Candidates</a><a href="#schedules"><CalendarDays size={17} /> Invitations</a></nav><form action="/api/auth/logout" method="post"><button><LogOut size={16} /> Sign out</button></form></aside><section className="admin-content"><header><div><h1>Recruitment workspace</h1><p>Human review remains the final decision point.</p></div><span className="sample-label">Local demonstration</span></header><section id="overview" className="admin-metrics"><div><span>Open roles</span><strong>{jobs.filter((j) => j.active).length}</strong></div><div><span>Candidates</span><strong>{candidates.length}</strong></div><div><span>Awaiting review</span><strong>{candidates.filter((c) => c.status === "AWAITING_HUMAN_REVIEW").length}</strong></div></section><section id="jobs" className="admin-section"><div className="section-title"><div><h2>Job openings</h2><p>The seeded role is sample configuration, not a real vacancy.</p></div></div><div className="job-list">{jobs.map((job) => <article key={job.id}><div><h3>{job.title}{job.isSample && <span>Sample</span>}</h3><p>{job.requiredSkills}</p><small>{job.durationMinutes} min · {job.difficulty.toLowerCase()} · {job._count.candidates} candidates</small></div><form action={createInvitation}><input type="hidden" name="jobId" value={job.id} /><button>Generate invitation <ChevronRight size={15} /></button></form></article>)}</div><details className="create-job"><summary><Plus size={16} /> Create job opening</summary><form action={createJob}><label>Job title<input name="title" required /></label><label>Description<textarea name="description" required /></label><label>Required skills<input name="skills" required /></label><label>Duration (minutes)<input name="duration" type="number" min="10" max="90" defaultValue="25" /></label><button>Create opening</button></form></details></section><section id="candidates" className="admin-section"><div className="section-title"><div><h2>Candidates</h2><p>Resume, transcript, and assessment records appear here after persisted sessions.</p></div></div>{candidates.length ? <div className="candidate-table">{candidates.map((candidate) => <div key={candidate.id}><strong>{candidate.name || "Unnamed candidate"}</strong><span>{candidate.job.title}</span><span>{candidate.status.replaceAll("_", " ").toLowerCase()}</span><span>{candidate.sessions.length} sessions</span></div>)}</div> : <div className="empty-admin">No candidate records yet. Generate an invitation to begin a persisted application.</div>}</section><section id="schedules" className="admin-section"><div className="section-title"><div><h2>Recent invitations</h2><p>Tokens expire after seven days and are stored separately from candidate records.</p></div></div>{invitations.length ? <div className="invitation-list">{invitations.map((invite) => <div key={invite.id}><span>{invite.job.title}</span><code>/invite/{invite.token}</code><small>Expires {invite.expiresAt.toLocaleDateString("en-IN")}</small></div>)}</div> : <div className="empty-admin">No invitations generated yet.</div>}</section></section></main>;
+  return <main className="admin-page">
+    <header className="workspace-top"><Brand /><form action="/api/auth/logout" method="post">
+      <button className="button button--quiet"><LogOut size={16} /> Sign out</button>
+    </form></header>
+    <div className="workspace-layout">
+      <aside className="workspace-nav">
+        <nav aria-label="Recruitment workspace">
+          <a href="#overview"><ClipboardCheck size={16} /> Overview</a>
+          <a href="#jobs"><Plus size={16} /> Job openings</a>
+          <a href="#candidates"><Users size={16} /> Candidates</a>
+          <a href="#schedules"><CalendarDays size={16} /> Invitations</a>
+        </nav>
+      </aside>
+      <div className="workspace-content">
+        <header className="page-heading" id="overview">
+          <p className="eyebrow"><span /> Administration</p>
+          <h1>Recruitment workspace.</h1>
+          <p>Manage interview preparation and review candidate evidence. Hiring decisions remain with your team.</p>
+        </header>
+        <dl className="workspace-metrics">
+          <div><dt>Open roles</dt><dd>{jobs.filter((job) => job.active).length}</dd></div>
+          <div><dt>Recent candidates</dt><dd>{candidates.length}</dd></div>
+          <div><dt>Awaiting review</dt><dd>{candidates.filter((candidate) => candidate.status === "AWAITING_HUMAN_REVIEW").length}</dd></div>
+        </dl>
+        <section className="workspace-section" id="jobs">
+          <h2>Job openings</h2>
+          <div className="job-list">
+            {jobs.map((job) => <article key={job.id}>
+              <div><h3>{job.title}{job.isSample && <span className="sample-label">Sample</span>}</h3><p>{job.requiredSkills}</p>
+                <small>{job.durationMinutes} min · {job.difficulty.toLowerCase()} · {job._count.candidates} candidates</small>
+              </div>
+              <form action={createInvitation}><input type="hidden" name="jobId" value={job.id} />
+                <button className="button button--outline">Generate invitation <ChevronRight size={14} /></button>
+              </form>
+            </article>)}
+            {!jobs.length && <p className="workspace-empty">No job openings yet.</p>}
+          </div>
+          <details className="workspace-disclosure">
+            <summary>Create job opening</summary>
+            <form action={createJob} className="job-form">
+              <label>Job title<input name="title" maxLength={120} required /></label>
+              <label>Duration (minutes)<input name="duration" type="number" min="10" max="90" defaultValue="25" /></label>
+              <label>Description<textarea name="description" maxLength={4000} required /></label>
+              <label>Required skills<input name="skills" maxLength={1000} required /></label>
+              <button className="button button--primary">Create opening</button>
+            </form>
+          </details>
+        </section>
+        <section className="workspace-section" id="candidates">
+          <h2>Candidates</h2>
+          {candidates.length ? <div className="workspace-table">
+            <table><thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Sessions</th></tr></thead><tbody>
+              {candidates.map((candidate) => <tr key={candidate.id}>
+                <th scope="row">{candidate.name || "Unnamed candidate"}</th><td>{candidate.job.title}</td>
+                <td>{candidate.status.replaceAll("_", " ").toLowerCase()}</td><td>{candidate.sessions.length}</td>
+              </tr>)}
+            </tbody></table>
+          </div> : <p className="workspace-empty">No candidate records yet.</p>}
+        </section>
+        <section className="workspace-section" id="schedules">
+          <h2>Recent invitations</h2>
+          {invitations.length ? <div className="workspace-table">
+            <table><thead><tr><th>Role</th><th>Invitation path</th><th>Expiry</th></tr></thead><tbody>
+              {invitations.map((invite) => <tr key={invite.id}><th scope="row">{invite.job.title}</th><td><code>/invite/{invite.token}</code></td>
+                <td>{invite.expiresAt.toLocaleDateString("en-IN")}</td></tr>)}
+            </tbody></table>
+          </div> : <p className="workspace-empty">No invitations generated yet.</p>}
+        </section>
+        <ProviderDiagnostics />
+      </div>
+    </div>
+  </main>;
 }

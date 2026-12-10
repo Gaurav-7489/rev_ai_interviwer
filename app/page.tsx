@@ -1,367 +1,277 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import { Camera, CameraOff, Captions, CircleStop, Clock3, Cloud, FileText, Gauge, LoaderCircle, Mic, MicOff, Pause, Play, Send, Settings2, Volume2 } from "lucide-react";
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-import { useInterviewStore } from "@/store/interview";
-import { readGroqRateLimit } from "@/lib/groq-rate-limit";
+import Link from "next/link";
+import {
+  ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Camera, CameraOff, Captions, Check, CircleStop, Clock3,
+  FileText, Keyboard, LoaderCircle, LockKeyhole, Mic, Pause, Play, Send, Settings2, Upload, X,
+} from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { Brand } from "@/components/Brand";
+import { InterviewDialog } from "@/components/InterviewDialog";
+import { RoomBackdrop, type SceneMode } from "@/components/RoomBackdrop";
+import { jobTitle, useInterviewSession } from "@/hooks/use-interview-session";
+import type { InterviewState } from "@/lib/interview-machine";
 
-const InterviewRoom3D = dynamic(() => import("@/components/InterviewRoom3D").then((m) => m.InterviewRoom3D), { ssr: false });
-
-const stateLabels: Record<string, string> = {
-  IDLE: "Submit your resume",
-  RESUME_UPLOADING: "Uploading resume",
-  RESUME_PROCESSING: "Reviewing your resume",
-  READY: "Ready to interview",
-  GREETING: "Preparing your welcome",
-  LISTENING: "Listening",
-  TRANSCRIBING: "Transcribing your answer",
-  THINKING: "Considering your answer",
-  SPEAKING: "AI interviewer is speaking",
-  PAUSED: "Interview paused",
-  RECONNECTING: "Reconnecting",
-  COMPLETING: "Concluding interview",
-  REPORT_GENERATING: "Preparing your report",
-  COMPLETED: "Interview complete",
-  ERROR: "Attention needed",
+const labels: Record<InterviewState, string> = {
+  IDLE: "Ready for setup", RESUME_UPLOADING: "Uploading résumé", RESUME_PROCESSING: "Reading your résumé",
+  READY: "Ready to begin", GREETING: "Preparing your welcome", LISTENING: "Your turn",
+  TRANSCRIBING: "Transcribing your answer", THINKING: "Preparing the next question", SPEAKING: "Interviewer speaking",
+  PAUSED: "Interview paused", RECONNECTING: "Reconnecting", COMPLETING: "Ending interview",
+  REPORT_GENERATING: "Preparing assessment", COMPLETED: "Interview complete", ERROR: "Action needed",
 };
 
-function supportsWebGL() {
-  try {
-    const canvas = document.createElement("canvas");
-    return Boolean(canvas.getContext("webgl2") || canvas.getContext("webgl"));
-  } catch { return false; }
+type DialogKind = "settings" | "end" | "media";
+
+const subscribe = () => () => {};
+function hasReport() {
+  try { return Boolean(sessionStorage.getItem("ai-hr-report")); }
+  catch { return false; }
 }
 
-function parseResetSeconds(value: string | null) {
-  if (!value) return null;
-  let seconds = 0;
-  const units: Record<string, number> = { d: 86400, h: 3600, m: 60, s: 1, ms: .001 };
-  for (const match of value.matchAll(/([\d.]+)(ms|d|h|m|s)/g)) seconds += Number(match[1]) * units[match[2]];
-  return seconds || null;
+function CameraPreview({ stream, blocked }: { stream: MediaStream | null; blocked: boolean }) {
+  const video = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const node = video.current;
+    if (node) node.srcObject = stream;
+    return () => { if (node) node.srcObject = null; };
+  }, [stream]);
+  return <figure className={`camera-preview ${stream ? "camera-preview--on" : ""}`}>
+    <video ref={video} muted playsInline autoPlay hidden={!stream} aria-label="Your local camera preview" />
+    {!stream && <CameraOff size={21} strokeWidth={1.4} />}
+    <figcaption><i />{stream ? "You · local preview" : blocked ? "Camera unavailable" : "Camera off"}</figcaption>
+  </figure>;
 }
-
-function resetCountdown(value: string | null, observedAt: number, now: number) {
-  const originalSeconds = parseResetSeconds(value);
-  if (originalSeconds === null) return "not reported";
-  const seconds = Math.max(0, Math.ceil(originalSeconds - (now - observedAt) / 1000));
-  if (seconds === 0) return "now";
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
-}
-
-const compactNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 
 export default function InterviewPage() {
-  const { state, resumeText, resumeName, transcript, startedAt, interestLevel, rateLimit, error, setState, setResume, addTurn, beginSession, setInterestLevel, setRateLimit, setError } = useInterviewStore();
-  const router = useRouter();
-  const [consentOpen, setConsentOpen] = useState(true);
-  const [mediaConsent, setMediaConsent] = useState(false);
-  const [privacyConsent, setPrivacyConsent] = useState(false);
-  const [cameraOn, setCameraOn] = useState(false);
-  const [micOn, setMicOn] = useState(false);
-  const [captionsOn, setCaptionsOn] = useState(true);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [fallback, setFallback] = useState(false);
-  const [realisticMode, setRealisticMode] = useState(true);
-  const [typedAnswer, setTypedAnswer] = useState("");
-  const [recording, setRecording] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [secondsRemaining, setSecondsRemaining] = useState(600);
-  const [quotaClock, setQuotaClock] = useState(0);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
-  const voiceRequestRef = useRef<AbortController | null>(null);
-  const terminationStartedRef = useRef(false);
-  const reportStartedRef = useRef(false);
-  const active = ["GREETING", "LISTENING", "TRANSCRIBING", "THINKING", "SPEAKING", "PAUSED", "RECONNECTING"].includes(state);
+  const session = useInterviewSession();
+  const { store, seatEntered, camera, recording } = session;
+  const { state, transcript, resumeName, resumeText, startedAt, error } = store;
+  const [preparing, setPreparing] = useState(false);
+  const [privacy, setPrivacy] = useState(false);
+  const [media, setMedia] = useState(false);
+  const [captions, setCaptions] = useState(true);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [dialog, setDialog] = useState<DialogKind | null>(null);
+  const [motion, setMotion] = useState(true);
+  const [systemReduced, setSystemReduced] = useState(false);
+  const [mode, setMode] = useState<SceneMode>("auto");
+  const [portrait, setPortrait] = useState(true);
+  const [arrived, setArrived] = useState(false);
+  const [answer, setAnswer] = useState("");
+  const candidateHeading = useRef<HTMLHeadingElement>(null);
+  const transcriptScroll = useRef<HTMLDivElement>(null);
+  const motionEnabled = motion && !systemReduced && mode !== "still";
+  const photoVisible = seatEntered && portrait && (arrived || !motionEnabled);
+  const taskBusy = ["RESUME_UPLOADING", "RESUME_PROCESSING", "GREETING", "THINKING", "TRANSCRIBING", "RECONNECTING", "COMPLETING", "REPORT_GENERATING"].includes(state);
+  const completing = seatEntered && ["COMPLETING", "REPORT_GENERATING", "COMPLETED"].includes(state);
+  const existingReport = useSyncExternalStore(subscribe, hasReport, () => false);
+  const savedReport = state === "COMPLETED" && existingReport;
+  const previousSession = Boolean(startedAt && state !== "COMPLETED");
+  const turn = [...transcript].reverse().find((item) => item.role === "assistant");
+  const candidate = [...transcript].reverse().find((item) => item.role === "user");
+  const view = seatEntered ? "interview" : preparing ? "preparation" : "reception";
 
-  useEffect(() => { const frame = requestAnimationFrame(() => setFallback(!supportsWebGL())); return () => cancelAnimationFrame(frame); }, []);
-  useEffect(() => () => {
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    voiceRequestRef.current?.abort();
-    voiceAudioRef.current?.pause();
+  useEffect(() => {
+    const query = matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => setSystemReduced(query.matches);
+    sync();
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
   }, []);
-  useEffect(() => {
-    const video = videoRef.current;
-    const tracks = streamRef.current?.getVideoTracks() ?? [];
-    if (!video || !cameraOn || tracks.length === 0) {
-      if (video) video.srcObject = null;
-      return;
-    }
-    const previewStream = new MediaStream(tracks);
-    video.srcObject = previewStream;
-    tracks.forEach((track) => { track.onended = () => setCameraOn(false); });
-    void video.play().catch(() => setNotice("The camera connected but preview playback was blocked. Tap the camera button to retry."));
-  }, [cameraOn]);
-  useEffect(() => {
-    if (!rateLimit) return;
-    const timer = window.setInterval(() => setQuotaClock(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [rateLimit]);
-
-  const finishInterview = useCallback(async () => {
-    if (reportStartedRef.current) return;
-    const currentTranscript = useInterviewStore.getState().transcript;
-    if (currentTranscript.length < 2) { setNotice("Complete at least one question and answer before generating a report."); return; }
-    reportStartedRef.current = true;
-    window.speechSynthesis?.cancel();
-    setState("COMPLETING", true);
-    setState("REPORT_GENERATING", true);
-    try {
-      const response = await fetch("/api/report", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jobTitle: "Junior Software Developer", resume: resumeText, transcript: currentTranscript }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Report generation failed");
-      if (data.rateLimit) setRateLimit(data.rateLimit);
-      sessionStorage.setItem("ai-hr-report", JSON.stringify(data));
-      setState("COMPLETED", true);
-      router.push("/report");
-    } catch (reason) {
-      reportStartedRef.current = false;
-      setError(reason instanceof Error ? reason.message : "Report generation failed");
-    }
-  }, [resumeText, router, setError, setRateLimit, setState]);
-
-  const speak = useCallback((text: string, after?: () => void, terminal = false) => {
-    voiceRequestRef.current?.abort();
-    voiceAudioRef.current?.pause();
-    window.speechSynthesis?.cancel();
-    const controller = new AbortController();
-    voiceRequestRef.current = controller;
-    setState("SPEAKING", true);
-
-    const finish = () => {
-      setState(terminal ? "COMPLETING" : "LISTENING", true);
-      after?.();
-    };
-
-    const fallbackToBrowserVoice = () => {
-      if (!("speechSynthesis" in window)) {
-        setNotice("No voice engine is available. The question remains visible in captions.");
-        finish();
-        return;
-      }
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = .98;
-      utterance.pitch = 1.03;
-      const voices = window.speechSynthesis.getVoices();
-      utterance.voice = voices.find((voice) => voice.lang.toLowerCase().startsWith("en") && /samantha|zira|female|google uk english/i.test(voice.name))
-        ?? voices.find((voice) => voice.lang.toLowerCase().startsWith("en"))
-        ?? null;
-      utterance.onend = finish;
-      utterance.onerror = () => { setNotice("Voice playback was blocked. Check the browser tab is not muted; captions remain available."); finish(); };
-      window.speechSynthesis.speak(utterance);
-    };
-
-    void fetch("/api/speech", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text }),
-      signal: controller.signal,
-    }).then(async (response) => {
-      if (!response.ok) {
-        const problem = await response.json().catch(() => ({ error: "Groq voice unavailable" }));
-        if (problem.error) setNotice(problem.error);
-        throw new Error(problem.error || "Groq voice unavailable");
-      }
-      const speechLimit = readGroqRateLimit(response.headers);
-      if (speechLimit) setRateLimit(speechLimit);
-      const audioUrl = URL.createObjectURL(await response.blob());
-      const audio = new Audio(audioUrl);
-      voiceAudioRef.current = audio;
-      audio.onended = () => { URL.revokeObjectURL(audioUrl); finish(); };
-      audio.onerror = () => { URL.revokeObjectURL(audioUrl); fallbackToBrowserVoice(); };
-      await audio.play();
-    }).catch((reason) => {
-      if (reason instanceof DOMException && reason.name === "AbortError") return;
-      fallbackToBrowserVoice();
-    });
-  }, [setRateLimit, setState]);
-
-  const terminateForTime = useCallback(() => {
-    if (terminationStartedRef.current || reportStartedRef.current) return;
-    terminationStartedRef.current = true;
-    const message = "We have reached the ten-minute limit, so I’ll conclude the interview here. Thank you for your time and your responses.";
-    addTurn({ role: "assistant", content: message });
-    setState("COMPLETING", true);
-    speak(message, () => void finishInterview(), true);
-  }, [addTurn, finishInterview, setState, speak]);
 
   useEffect(() => {
-    if (!startedAt || !active) return;
-    const tick = () => {
-      const remaining = Math.max(0, 600 - Math.floor((Date.now() - startedAt) / 1000));
-      setSecondsRemaining(remaining);
-      if (remaining === 0) terminateForTime();
-    };
-    tick();
-    const timer = window.setInterval(tick, 500);
-    return () => window.clearInterval(timer);
-  }, [active, startedAt, terminateForTime]);
+    if (!seatEntered) return;
+    const timer = window.setTimeout(() => setArrived(true), motionEnabled ? 1300 : 0);
+    return () => window.clearTimeout(timer);
+  }, [motionEnabled, seatEntered]);
 
-  const requestCamera = async () => {
-    if (!mediaConsent) { setConsentOpen(true); return; }
-    if (cameraOn) {
-      streamRef.current?.getVideoTracks().forEach((track) => track.stop());
-      setCameraOn(false);
-      return;
-    }
-    try {
-      const videoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 } }, audio: false });
-      const existingAudio = streamRef.current?.getAudioTracks() ?? [];
-      streamRef.current = new MediaStream([...videoStream.getVideoTracks(), ...existingAudio]);
-      setCameraOn(true);
-    } catch { setNotice("Camera access was not granted. You can continue without camera monitoring."); setCameraOn(false); }
+  useEffect(() => {
+    if (preparing && !seatEntered) candidateHeading.current?.focus();
+  }, [preparing, seatEntered]);
+
+  useEffect(() => {
+    const element = transcriptScroll.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [transcript, transcriptOpen]);
+
+  const updateMedia = (allowed: boolean) => {
+    setMedia(allowed);
+    session.allowMedia(allowed);
   };
-
-  const ensureAudio = async () => {
-    if (!mediaConsent) { setConsentOpen(true); return null; }
-    const audioTrack = streamRef.current?.getAudioTracks()[0];
-    if (audioTrack?.readyState === "live") return new MediaStream([audioTrack]);
-    try {
-      const audioStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      const videos = streamRef.current?.getVideoTracks() ?? [];
-      streamRef.current = new MediaStream([...videos, ...audioStream.getAudioTracks()]);
-      setMicOn(true);
-      return audioStream;
-    } catch { setNotice("Microphone access was not granted. Use the typed-answer field instead."); setMicOn(false); return null; }
+  const prepare = (skip: boolean) => {
+    const image = new Image();
+    image.src = "/scenes/interviewer-idle.webp";
+    if (skip) setMotion(false);
+    setPreparing(true);
   };
-
-  const stopRecording = () => recorderRef.current?.state === "recording" && recorderRef.current.stop();
-
-  const startRecording = async () => {
-    if (recording) { stopRecording(); return; }
-    if (state !== "LISTENING") { setNotice("The microphone becomes available when the interviewer is listening."); return; }
-    const stream = await ensureAudio();
-    if (!stream) return;
-    chunksRef.current = [];
-    const recorder = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm" });
-    recorderRef.current = recorder;
-    recorder.ondataavailable = (event) => event.data.size && chunksRef.current.push(event.data);
-    recorder.onstop = async () => {
-      setRecording(false);
-      const blob = new Blob(chunksRef.current, { type: recorder.mimeType });
-      if (blob.size < 900) { setNotice("No clear speech was captured. Please try again or type your answer."); return; }
-      setState("TRANSCRIBING", true);
-      const form = new FormData(); form.append("audio", blob, "answer.webm");
-      try {
-        const response = await fetch("/api/transcribe", { method: "POST", body: form });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Transcription failed");
-        if (data.rateLimit) setRateLimit(data.rateLimit);
-        await submitAnswer(data.text);
-      } catch (reason) { setError(reason instanceof Error ? reason.message : "Transcription failed"); }
-    };
-    recorder.start();
-    setRecording(true);
+  const answerWithText = (event: FormEvent) => {
+    event.preventDefault();
+    if (session.submitAnswer(answer)) setAnswer("");
   };
-
-  const uploadResume = async (file?: File) => {
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { setNotice("That file is larger than 5 MB. Choose a smaller PDF, DOCX, or TXT resume."); return; }
-    setState("RESUME_UPLOADING", true);
-    const form = new FormData(); form.append("resume", file);
-    try {
-      setState("RESUME_PROCESSING", true);
-      const response = await fetch("/api/resume", { method: "POST", body: form });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Resume processing failed");
-      if (data.rateLimit) setRateLimit(data.rateLimit);
-      setResume(file.name, data.text);
-      setState("READY", true);
-      setNotice(data.profile
-        ? `Resume ready${data.profile.name ? ` for ${data.profile.name}` : ""}. You can start when comfortable.`
-        : data.warning || "Resume text is ready. Structured AI analysis requires a configured Groq key.");
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Resume processing failed"); }
+  const controlMedia = (device: "mic" | "camera") => {
+    if (!media) { setDialog("media"); return; }
+    if (device === "camera") void session.requestCamera();
+    else if (seatEntered) void session.recordAnswer();
+    else void session.testMic();
   };
-
-  const callInterviewer = async (messages = transcript) => {
-    setState("THINKING", true);
-    const currentInterest = useInterviewStore.getState().interestLevel;
-    const response = await fetch("/api/interview", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ resume: resumeText, jobTitle: "Junior Software Developer", messages, currentInterest }) });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "The AI interviewer is unavailable");
-    if (data.rateLimit) setRateLimit(data.rateLimit);
-    const nextInterest = Math.max(0, Math.min(100, Math.round(data.interestLevel)));
-    setInterestLevel(nextInterest);
-    addTurn({ role: "assistant", content: data.spokenResponse });
-    if (data.shouldEnd || nextInterest <= 5) {
-      terminationStartedRef.current = true;
-      setState("COMPLETING", true);
-      speak(data.spokenResponse, () => void finishInterview(), true);
-    }
-    else speak(data.spokenResponse);
+  const restart = () => {
+    session.newInterview();
+    setPreparing(false);
+    setArrived(false);
+    setMedia(false);
+    setPrivacy(false);
+    setAnswer("");
+    setTranscriptOpen(false);
   };
-
-  const startInterview = async () => {
-    if (!privacyConsent) { setConsentOpen(true); return; }
-    if (!resumeText) { setNotice("Submit a resume before starting the interview."); return; }
-    terminationStartedRef.current = false;
-    reportStartedRef.current = false;
-    setSecondsRemaining(600);
-    beginSession();
-    if (mediaConsent && !cameraOn) void requestCamera();
-    try { await callInterviewer([]); } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not start the interview"); }
+  const discardSaved = () => {
+    store.reset();
+    sessionStorage.removeItem("ai-hr-report");
+    session.setNotice("");
   };
-
-  const submitAnswer = async (answer: string) => {
-    const clean = answer.trim(); if (!clean) return;
-    const next = [...transcript, { role: "user" as const, content: clean }];
-    addTurn({ role: "user", content: clean }); setTypedAnswer("");
-    try { await callInterviewer(next); } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not continue the interview"); }
-  };
-
-  const handleTyped = (event: FormEvent) => { event.preventDefault(); void submitAnswer(typedAnswer); };
-  const latestAssistant = [...transcript].reverse().find((turn) => turn.role === "assistant")?.content;
-  const latestCandidate = [...transcript].reverse().find((turn) => turn.role === "user")?.content;
-  const timeLabel = `${String(Math.floor(secondsRemaining / 60)).padStart(2, "0")}:${String(secondsRemaining % 60).padStart(2, "0")}`;
-  const canStart = state === "READY" || state === "ERROR";
-  const photoState = state === "RESUME_PROCESSING" || state === "THINKING" ? "reviewing" : state === "SPEAKING" ? "speaking" : "idle";
+  const time = `${String(Math.floor(session.secondsRemaining / 60)).padStart(2, "0")}:${String(session.secondsRemaining % 60).padStart(2, "0")}`;
 
   return (
-    <main className="app-shell">
-      <header className="topbar">
-        <div className="brand">AI <span>HR.</span></div>
-        {active && <div className="session-vitals" aria-label="Interview session indicators"><div className="time-vital"><Clock3 size={15} /><span>Time left</span><strong>{timeLabel}</strong></div><div className={`interest-vital ${interestLevel <= 20 ? "low" : ""}`}><Gauge size={15} /><span>Interest</span><strong>{interestLevel}%</strong><i><b style={{ width: `${interestLevel}%` }} /></i></div></div>}
-        <div className="status" role="status"><span className={`status-dot ${["THINKING", "TRANSCRIBING", "RECONNECTING"].includes(state) ? "busy" : ""}`} />{stateLabels[state]}</div>
+    <main className={`candidate-shell candidate-shell--${view}`}>
+      <header className="candidate-header">
+        <Brand />
+        <ol className="journey" aria-label="Interview progress">
+          <li aria-current={view === "reception" ? "step" : undefined}>Reception</li>
+          <li aria-current={view === "preparation" ? "step" : undefined}>Preparation</li>
+          <li aria-current={view === "interview" ? "step" : undefined}>Interview</li>
+        </ol>
+        {seatEntered ? <div className="session-time" title="Time remaining"><Clock3 size={15} /><span aria-label={`Time remaining ${time}`}>{time}</span></div>
+          : <Link className="header-link" href="/admin">HR workspace <ArrowUpRight size={14} /></Link>}
       </header>
-      <section className="room" aria-label="Virtual interview room">
-        <div className="canvas-wrap">{realisticMode ? <div className={`photo-stage ${photoState}`} role="img" aria-label={`Photorealistic female HR interviewer ${photoState === "reviewing" ? "reviewing the candidate resume" : photoState === "speaking" ? "speaking with a natural hand gesture" : "listening attentively"}`}><div className="photo-layer photo-idle" /><div className="photo-layer photo-speaking" /><div className="photo-layer photo-reviewing" /></div> : <InterviewRoom3D state={state} fallback={fallback} />}</div>
-        {realisticMode && state === "SPEAKING" && <div className="speaking-chip" aria-hidden="true"><i /><i /><i /><span>AI HR is speaking</span></div>}
-        <aside className="quota-panel" aria-label="Groq API rate limits"><header><Cloud size={14} /><strong>Groq limits</strong><span>{rateLimit ? "Live" : "Waiting"}</span></header>{rateLimit ? <><div className="quota-row"><span>Daily requests</span><strong>{rateLimit.remainingRequests === null ? "—" : compactNumber.format(rateLimit.remainingRequests)} / {rateLimit.limitRequests === null ? "—" : compactNumber.format(rateLimit.limitRequests)}</strong><small>Refreshes in {resetCountdown(rateLimit.resetRequests, rateLimit.observedAt, quotaClock || rateLimit.observedAt)}</small></div><div className="quota-row"><span>Minute tokens</span><strong>{rateLimit.remainingTokens === null ? "—" : compactNumber.format(rateLimit.remainingTokens)} / {rateLimit.limitTokens === null ? "—" : compactNumber.format(rateLimit.limitTokens)}</strong><small>Refreshes in {resetCountdown(rateLimit.resetTokens, rateLimit.observedAt, quotaClock || rateLimit.observedAt)}</small></div></> : <p>Usage appears after the first AI request.</p>}<footer>Organization-wide · exact response headers</footer></aside>
-        {!active && state !== "RESUME_PROCESSING" && (
-          <label className="resume-dock">
-            <input className="resume-input" type="file" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" onChange={(event) => void uploadResume(event.target.files?.[0])} />
-            <span className={`resume-card ${resumeText ? "ready" : ""}`}><strong>{resumeText ? "Resume ready" : "Submit your resume"}</strong><span>{resumeName || "PDF, DOCX or TXT · up to 5 MB"}</span></span>
-          </label>
-        )}
-        {state === "RESUME_PROCESSING" && <div className="reviewing-status" role="status"><LoaderCircle className="animate-spin" size={15} /> Reviewing your resume for relevant questions…</div>}
-        {captionsOn && latestAssistant && active && <div className="caption" aria-live="polite">{latestAssistant}</div>}
-        {active && !drawerOpen && <aside className="answer-peek" aria-live="polite"><div><span>You · live transcript</span>{state === "TRANSCRIBING" && <LoaderCircle className="animate-spin" size={13} />}</div><p>{recording ? "Listening to your answer…" : state === "TRANSCRIBING" ? "Converting your speech to text…" : latestCandidate || "Your spoken answer will appear here after transcription."}</p></aside>}
-        {(error || notice) && <button className="notice" onClick={() => { setNotice(null); setError(null); }} aria-label="Dismiss notice">{error || notice}</button>}
-        <div className="candidate-preview">
-          <video ref={videoRef} muted playsInline className={cameraOn ? "" : "camera-hidden"} />
-          {!cameraOn && <div className="camera-off"><CameraOff size={30} strokeWidth={1.5} /></div>}
-          <small>You</small>
-        </div>
-        {drawerOpen && <aside className="transcript-drawer"><h2>Live transcript</h2>{transcript.length ? transcript.map((turn, index) => <p key={index}><strong>{turn.role === "assistant" ? "AI HR" : "You"}:</strong> {turn.content}</p>) : <p>Your transcript will appear here after the interview begins.</p>}<form className="answer-form" onSubmit={handleTyped}><input value={typedAnswer} onChange={(e) => setTypedAnswer(e.target.value)} placeholder="Type an accessible answer" aria-label="Typed answer" disabled={!active || state === "SPEAKING"} /><button aria-label="Send typed answer" disabled={!typedAnswer.trim()}><Send size={16} /></button></form></aside>}
-        <nav className="controls" aria-label="Interview controls">
-          <button className={`icon-button ${recording ? "off" : ""}`} onClick={() => void startRecording()} aria-label={recording ? "Stop recording answer" : "Record answer"}>{state === "TRANSCRIBING" ? <LoaderCircle className="animate-spin" size={19} /> : recording ? <CircleStop size={19} /> : micOn ? <Mic size={19} /> : <MicOff size={19} />}<span>{recording ? "Stop" : "Answer"}</span></button>
-          <button className={`icon-button ${!cameraOn ? "off" : ""}`} onClick={() => void requestCamera()} aria-label={cameraOn ? "Turn camera off" : "Turn camera on"}>{cameraOn ? <Camera size={19} /> : <CameraOff size={19} />}<span>Camera</span></button>
-          <button className="icon-button" onClick={() => setDrawerOpen(!drawerOpen)} aria-label="Open transcript and typed answers"><FileText size={19} /><span>Transcript</span></button>
-          <button className={`icon-button ${!captionsOn ? "off" : ""}`} onClick={() => setCaptionsOn(!captionsOn)} aria-label="Toggle captions"><Captions size={19} /><span>Captions</span></button>
-          {active && <button className="icon-button" onClick={() => state === "PAUSED" ? setState("LISTENING", true) : setState("PAUSED", true)} aria-label={state === "PAUSED" ? "Resume interview" : "Pause interview"}>{state === "PAUSED" ? <Play size={19} /> : <Pause size={19} />}<span>{state === "PAUSED" ? "Resume" : "Pause"}</span></button>}
-          {canStart && <button className="primary-button" onClick={() => void startInterview()} disabled={!resumeText}><Volume2 size={16} /> Start interview</button>}
-          {active && <button className="primary-button danger" onClick={() => void finishInterview()}><CircleStop size={15} /> End</button>}
-          <button className="icon-button" onClick={() => { if (realisticMode) { setRealisticMode(false); setFallback(false); } else setRealisticMode(true); }} aria-label={realisticMode ? "Switch to 3D room" : "Switch to realistic room"}><Settings2 size={18} /><span>{realisticMode ? "3D room" : "Real room"}</span></button>
-        </nav>
+
+      <section className={`candidate-scene candidate-scene--${view}`} aria-label={seatEntered ? "Interview room" : "Candidate onboarding"}>
+        <RoomBackdrop view={view} mode={mode} motion={motionEnabled} photo={photoVisible}
+          pose={state === "SPEAKING" ? "speaking" : state === "THINKING" || state === "RESUME_PROCESSING" ? "reviewing" : "idle"} />
+
+        {!preparing && !seatEntered && <div className="reception-copy">
+          <p className="eyebrow"><span /> Candidate reception</p>
+          <h1>Your interview<br /><em>starts here.</em></h1>
+          <p className="hero-description">Prepare your résumé, check your devices, and take your seat when you’re ready.</p>
+          <div className="reception-actions">
+            {savedReport && <Link className="button button--primary" href="/report">Open assessment <ArrowRight size={17} /></Link>}
+            <button className={`button ${savedReport ? "button--outline" : "button--primary"}`} onClick={() => prepare(false)}>
+              {previousSession ? "Resume setup" : savedReport ? "Interview setup" : "Enter reception"} <ArrowRight size={17} />
+            </button>
+            <button className="button button--quiet" onClick={() => prepare(true)}>Skip introduction</button>
+          </div>
+          <div className="reception-role"><ArrowDownRight size={15} /><span>{jobTitle}</span></div>
+        </div>}
+
+        {preparing && !seatEntered && <div className="setup-wrap">
+          <section className="setup-panel" aria-labelledby="setup-title">
+            <button className="button button--quiet back-link" onClick={() => setPreparing(false)}><ArrowLeft size={15} /> Reception</button>
+            <p className="eyebrow"><span /> Interview preparation</p>
+            <h1 id="setup-title" ref={candidateHeading} tabIndex={-1}>Take a moment.</h1>
+            <p className="setup-description">Your résumé helps the AI interviewer ask questions relevant to this role.</p>
+            <label className={`upload-field ${resumeText ? "upload-field--ready" : ""} ${!privacy || taskBusy ? "upload-field--disabled" : ""}`}>
+              <input type="file" aria-label="Upload résumé" accept=".pdf,.docx,.txt" disabled={!privacy || taskBusy || previousSession}
+                onChange={(event) => { void session.upload(event.target.files?.[0]); event.target.value = ""; }} />
+              <span className="field-icon">{taskBusy ? <LoaderCircle className="spinner" size={19} /> : resumeText ? <Check size={19} /> : <Upload size={19} />}</span>
+              <span><strong>{taskBusy ? labels[state] : resumeName || "Upload your résumé"}</strong><small>{resumeText ? "Résumé ready" : "PDF, DOCX or TXT · up to 5 MB"}</small></span>
+            </label>
+            <div className="consent-inline">
+              <label><input type="checkbox" checked={privacy} onChange={(event) => { setPrivacy(event.target.checked); if (!event.target.checked) updateMedia(false); }} />
+                <span>I consent to AI processing of my résumé and answers for this interview and its advisory assessment.</span>
+              </label>
+              <label><input type="checkbox" checked={media} disabled={!privacy} onChange={(event) => updateMedia(event.target.checked)} />
+                <span>Allow optional microphone and camera access. Audio is sent for transcription when I submit a spoken answer. Video stays on this device.</span>
+              </label>
+            </div>
+            <div className="device-checks">
+              <button className="button button--outline" type="button" disabled={!media} onClick={() => controlMedia("mic")}><Mic size={16} />{session.micStatus === "ready" ? "Mic ready" : session.micStatus === "blocked" ? "Retry mic" : "Check mic"}</button>
+              <button className="button button--outline" type="button" disabled={!media} onClick={() => controlMedia("camera")}>{camera ? <Camera size={16} /> : <CameraOff size={16} />}{camera ? "Turn camera off" : "Check camera"}</button>
+            </div>
+            {(error && !previousSession || session.notice) && <p className="inline-notice" role="status">{error && !previousSession ? error : session.notice}</p>}
+            <div className="setup-actions">
+              <button className="button button--primary" onClick={session.enterSeat} disabled={!privacy || !resumeText || taskBusy && !previousSession}>
+                {previousSession ? "Resume interview" : "Start interview"} <ArrowRight size={17} />
+              </button>
+              {resumeText && <button className="button button--quiet" onClick={discardSaved}>{previousSession ? "Discard saved session" : "Remove résumé"}</button>}
+            </div>
+            <p className="setup-footnote">You can type every answer. Camera use is optional.</p>
+          </section>
+        </div>}
+
+        {(seatEntered && !completing || camera) && <CameraPreview stream={camera} blocked={session.cameraBlocked} />}
+
+        {seatEntered && !completing && <>
+          <div className="room-status" role="status">
+            {taskBusy ? <LoaderCircle size={15} className="spinner" /> : <span className={`status-dot ${recording ? "is-recording" : ""}`} />}
+            {recording ? "Recording your answer" : labels[state]}
+            {(recording || session.level > .025) && <span className="sound-meter" aria-hidden="true">
+              {[.55, .85, 1, .75, .45].map((weight, index) => <i key={index} style={{ height: 3 + session.level * weight * 15 }} />)}
+            </span>}
+          </div>
+          <div className="room-bottom">
+            {error ? <section className="session-message" role="alert">
+              <p>{error}</p>
+              <button className="button button--primary" onClick={session.recover}>{session.retry === "answer" ? "Return to answer" : session.retry === "report" ? "Retry assessment" : "Retry interview turn"}</button>
+            </section> : session.notice ? <div className="session-message" role="status"><p>{session.notice}</p><button className="icon-only" aria-label="Dismiss notice" onClick={() => session.setNotice("")}><X size={17} /></button></div> : null}
+            {captions && turn && <div className="interviewer-caption" aria-live="polite"><span>AI interviewer</span><p>{turn.content}</p></div>}
+            <nav className="interview-dock" aria-label="Interview controls">
+              <button type="button" className="dock-answer" disabled={state !== "LISTENING" && !recording} onClick={() => controlMedia("mic")}>
+                {recording ? <CircleStop size={20} /> : <Mic size={20} />}<span>{recording ? "Stop & send" : "Answer"}</span>
+              </button>
+              <button type="button" aria-pressed={Boolean(camera)} onClick={() => controlMedia("camera")}>{camera ? <Camera size={18} /> : <CameraOff size={18} />}<span>Camera</span></button>
+              <button type="button" aria-pressed={captions} onClick={() => setCaptions(!captions)}><Captions size={18} /><span>Captions</span></button>
+              <button type="button" aria-expanded={transcriptOpen} aria-controls="transcript-panel" onClick={() => setTranscriptOpen(!transcriptOpen)}><FileText size={18} /><span>Transcript</span></button>
+              <button type="button" disabled={recording || (state !== "LISTENING" && state !== "PAUSED")} onClick={() => store.setState(state === "PAUSED" ? "LISTENING" : "PAUSED", true)}>
+                {state === "PAUSED" ? <Play size={17} /> : <Pause size={17} />}<span>{state === "PAUSED" ? "Resume" : "Pause"}</span>
+              </button>
+              <button type="button" className="dock-end" onClick={() => setDialog("end")}><CircleStop size={18} /><span>End</span></button>
+            </nav>
+          </div>
+          <div className="room-side">
+            <button className="button button--outline" aria-expanded={transcriptOpen} aria-controls="transcript-panel" onClick={() => setTranscriptOpen(!transcriptOpen)}><Keyboard size={17} /> Type answer</button>
+            {captions && candidate && !transcriptOpen && <div className="candidate-caption" aria-live="polite"><span>Your last answer</span><p>{candidate.content}</p></div>}
+          </div>
+          {transcriptOpen && <aside className="transcript-panel" id="transcript-panel" aria-labelledby="transcript-title">
+            <header><h2 id="transcript-title">Transcript</h2><button className="icon-only" onClick={() => setTranscriptOpen(false)} aria-label="Close transcript"><X size={20} /></button></header>
+            <div className="transcript-scroll" ref={transcriptScroll} tabIndex={0}>
+              {transcript.length ? transcript.map((item, i) => <div key={i}><span>{item.role === "assistant" ? "AI interviewer" : "You"}</span><p>{item.content}</p></div>) : <p>Your conversation will appear here.</p>}
+            </div>
+            <form onSubmit={answerWithText}>
+              <label htmlFor="typed-answer">Type an answer</label>
+              <div><textarea id="typed-answer" value={answer} onChange={(event) => setAnswer(event.target.value)} autoFocus
+                rows={3} maxLength={6000} placeholder="Write your response…" />
+              <button className="icon-only" type="submit" aria-label="Send typed answer" disabled={state !== "LISTENING" || recording || !answer.trim()}><Send size={19} /></button></div>
+            </form>
+          </aside>}
+        </>}
+
+        {completing && <section className="completion-panel" role="status">
+          <p className="eyebrow"><span /> Interview complete</p>
+          <h1>{state === "COMPLETED" ? "Thank you for your time." : "Preparing your assessment."}</h1>
+          <p>{state === "COMPLETED" ? (session.endedWithoutReport ? "The session ended before an answer was submitted." : "Your advisory assessment is ready.") : "Your assessment is based on the conversation and is subject to human review."}</p>
+          {state !== "COMPLETED" && <LoaderCircle className="spinner" size={23} aria-hidden="true" />}
+          {state === "COMPLETED" && (session.endedWithoutReport ? <button className="button button--primary" onClick={restart}>Return to reception <ArrowRight size={16} /></button> : <Link className="button button--primary" href="/report">Open assessment <ArrowRight size={16} /></Link>)}
+        </section>}
       </section>
-      {consentOpen && <div className="consent" role="dialog" aria-modal="true" aria-labelledby="consent-title"><div className="consent-panel"><h1 id="consent-title">Before we meet</h1><p>AI HR is an automated interviewer. Your resume and transcript may be sent to the configured AI provider to conduct and assess this session. Camera checks stay in your browser, and raw audio or video is not stored by default.</p><div className="consent-options"><label><input type="checkbox" checked={privacyConsent} onChange={(e) => setPrivacyConsent(e.target.checked)} /><span>I understand the AI and data-use notice and consent to resume and transcript processing.</span></label><label><input type="checkbox" checked={mediaConsent} onChange={(e) => setMediaConsent(e.target.checked)} /><span>I allow this site to request microphone and camera access. Camera participation remains optional.</span></label></div><div className="consent-actions"><button className="text-button" onClick={() => { setPrivacyConsent(true); setMediaConsent(false); setConsentOpen(false); }}>Continue with typed answers</button><button className="solid-button" disabled={!privacyConsent} onClick={() => setConsentOpen(false)}>Enter interview room</button></div></div></div>}
+
+      <footer className="candidate-footer">
+        <span><LockKeyhole size={13} /> Private candidate session</span>
+        {!seatEntered && <span className="footer-instruction">Camera optional <i /> Typed answers available</span>}
+        <button className="button button--quiet" onClick={() => setDialog("settings")}><Settings2 size={16} /> Scene settings</button>
+      </footer>
+
+      {dialog && <InterviewDialog onClose={() => setDialog(null)} title={dialog === "end" ? "End your interview?" : dialog === "media" ? "Allow media access?" : "Scene settings"}>
+        {dialog === "end" ? <>
+          <p>{candidate ? "This ends the session and generates an advisory assessment from the answers you submitted." : "No answer has been submitted. Ending now closes the session without an assessment."}</p>
+          <div className="dialog-actions"><button className="button button--outline" onClick={() => setDialog(null)}>Keep interviewing</button><button className="button button--danger" onClick={() => { setDialog(null); void session.finishInterview(); }}>End interview</button></div>
+        </> : dialog === "media" ? <>
+          <p>Allow AI HR to request access when you turn on the camera or record an answer. Video stays on this device. Recorded answers are sent for transcription.</p>
+          <div className="dialog-actions"><button className="button button--outline" onClick={() => setDialog(null)}>Keep media off</button><button className="button button--primary" onClick={() => { updateMedia(true); setDialog(null); }}>Allow requests</button></div>
+        </> : <>
+          <label className="setting-select">Scene detail<select value={mode} onChange={(event) => setMode(event.target.value as SceneMode)}><option value="auto">Adaptive 3D</option><option value="low">Lightweight 3D</option><option value="still">Still imagery</option></select></label>
+          <label className="setting-check"><input type="checkbox" checked={motionEnabled} disabled={systemReduced || mode === "still"} onChange={(event) => setMotion(event.target.checked)} /> Camera movement</label>
+          <label className="setting-check"><input type="checkbox" checked={portrait} onChange={(event) => setPortrait(event.target.checked)} /> Photographic interviewer</label>
+          {(seatEntered || preparing) && <label className="setting-check"><input type="checkbox" checked={media} disabled={!privacy || completing} onChange={(event) => updateMedia(event.target.checked)} /> Allow media requests</label>}
+        </>}
+      </InterviewDialog>}
     </main>
   );
 }

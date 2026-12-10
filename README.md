@@ -6,14 +6,14 @@ This repository is a functional local-first implementation for a college final-y
 
 ## What works
 
-- Three matched photorealistic female-HR plates for attentive listening, natural speaking gestures, and resume review, with a lightweight React Three Fiber room available as an alternate scene.
-- WebGL detection and an operational lightweight 2D fallback.
+- A real-time React Three Fiber reception and executive suite with moving doors and a first-person camera approach. At the seat, the default interviewer uses original attentive, speaking, and review photo plates.
+- WebGL detection, reduced motion, and offline-rendered room images for the still scene.
 - PDF, DOCX, and TXT extraction with file type/size validation and scanned-PDF guidance.
 - Optional structured resume analysis through a server-only Groq client.
 - Explicit 15-state interview state machine with persisted resume/transcript recovery.
 - Turn-based audio capture, Groq Whisper transcription, browser speech synthesis, captions, and typed-answer fallback.
-- Spoken questions and follow-ups, a visible candidate subtitle panel, a ten-minute session limit, and a transcript-only conversation-interest signal that ends the session at 5%.
-- Live Groq quota visibility from response headers: organization-wide daily requests, per-minute tokens, remaining allowance, and reset countdowns.
+- Spoken questions and follow-ups, captions, a candidate transcript, and a ten-minute session timer. The underlying transcript-only stop rule still concludes a conversation at 5%.
+- Groq response-header diagnostics in the protected HR workspace show the last observed organization-wide usage snapshot in that browser.
 - Camera preview with optional participation, stream cleanup, echo cancellation, and noise suppression.
 - Evidence-bound structured assessment, “not assessed” handling, competency chart, transcript, and real client-generated PDF.
 - Protected `/admin` route, seeded sample job, job creation, expiring invitation-token generation, candidate view, and SQLite persistence.
@@ -181,7 +181,7 @@ flowchart TB
 
 All AI routes fail closed: malformed model JSON is rejected by Zod and no substitute score or question is fabricated.
 
-Groq-backed responses also expose the provider’s real rate-limit headers to the interview UI. Groq defines `x-ratelimit-limit-requests` as the organization’s requests-per-day allowance and `x-ratelimit-limit-tokens` as its tokens-per-minute allowance; their corresponding remaining and reset headers drive the live quota panel.
+The candidate client records the provider’s rate-limit headers. The protected HR workspace displays the latest observed request and token snapshot from that browser.
 
 ## Security and privacy
 
@@ -212,7 +212,7 @@ Verified on 9 December 2026:
 ## Known limitations
 
 - Voice capture currently uses an explicit record/stop control rather than production-grade continuous voice-activity detection. This is intentionally described as turn-based, not full duplex.
-- The project-owned avatar uses timing-driven jaw motion, not phoneme visemes or a rigged external humanoid model.
+- The default interviewer switches among original photographic poses. No animated character rig or phoneme-driven lip synchronization ships with the app.
 - Camera support currently covers permission, preview, on/off state, and disconnection fallback; MediaPipe face/multi-person/lighting checks are not yet included.
 - Invitation tokens can be generated and stored, but a complete invitation redemption/email workflow is future work.
 - Candidate interview persistence is represented in the relational schema; the browser demo keeps the active transcript in local storage and report in session storage. Wiring every live turn to an invitation-owned database session remains future work.
@@ -268,4 +268,4 @@ npm run setup:check  # report missing or weak configuration
 
 ## Asset and license record
 
-The alternate office, avatar, laptop, desk, windows, and fallback illustration are authored in this repository with Three.js geometry and CSS. The three default photorealistic female-HR plates were generated specifically for this project with the built-in image-generation tool and are stored as `public/images/interview-room-female-idle-v1.png`, `public/images/interview-room-female-speaking-v1.png`, and `public/images/interview-room-female-reviewing-v1.png`; they contain no external logo or source asset. No external GLB, animation, or voice asset ships with the project. Manrope and Cormorant Garamond are self-hosted from Google Fonts under the SIL Open Font License.
+The executive suite mesh, furniture, veneer, skyline, and still renders were authored for this project. The Draco-compressed model and WebP renders live in `public/scenes`. The bundled Draco decoder is from the installed Three.js distribution and ships with its Apache 2.0 notice. The original project-owned interviewer plates and SIL Open Font License typefaces remain in use. See [DESIGN.md](DESIGN.md) for the scene, design system, and fallback behavior.

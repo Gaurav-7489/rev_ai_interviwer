@@ -47,4 +47,16 @@ export const useInterviewStore = create<InterviewStore>()(persist((set, get) => 
   setRateLimit: (rateLimit) => set({ rateLimit }),
   setError: (error) => set({ error, state: error ? "ERROR" : get().state }),
   reset: () => set({ state: "IDLE", resumeText: "", resumeName: "", transcript: [], startedAt: null, interestLevel: 100, error: null }),
-}), { name: "ai-hr-interview", partialize: (s) => ({ state: s.state === "SPEAKING" ? "READY" : s.state, resumeText: s.resumeText, resumeName: s.resumeName, transcript: s.transcript, startedAt: s.startedAt, interestLevel: s.interestLevel, rateLimit: s.rateLimit }) }));
+}), {
+  name: "ai-hr-interview",
+  partialize: ({ state, resumeText, resumeName, transcript, startedAt, interestLevel, rateLimit }) => ({
+    state: state === "SPEAKING" ? "READY" : state, resumeText, resumeName, transcript, startedAt, interestLevel, rateLimit,
+  }),
+  merge: (record, current) => {
+    const restored = { ...current, ...(record as Partial<InterviewStore> | undefined) };
+    if (["RESUME_UPLOADING", "RESUME_PROCESSING", "ERROR"].includes(restored.state)) {
+      restored.state = restored.resumeText ? "READY" : "IDLE";
+    }
+    return restored;
+  },
+}));

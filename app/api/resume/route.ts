@@ -8,6 +8,9 @@ import { readGroqRateLimit } from "@/lib/groq-rate-limit";
 export const runtime = "nodejs";
 const MAX_BYTES = 5 * 1024 * 1024;
 
+// The bundled PDF.js accepts typed arrays and misreads some cross-reference tables from Node Buffers.
+const parsePdf = pdf as (bytes: Uint8Array) => ReturnType<typeof pdf>;
+
 function extensionOf(name: string) { return name.toLowerCase().split(".").pop(); }
 
 export async function POST(request: Request) {
@@ -18,11 +21,11 @@ export async function POST(request: Request) {
     if (!file.size || file.size > MAX_BYTES) return NextResponse.json({ error: "Resume files must be between 1 byte and 5 MB." }, { status: 413 });
     const ext = extensionOf(file.name);
     if (!ext || !["pdf", "docx", "txt"].includes(ext)) return NextResponse.json({ error: "Unsupported file. Use PDF, DOCX, or TXT." }, { status: 415 });
-    const buffer = Buffer.from(await file.arrayBuffer());
+    const bytes = await file.arrayBuffer();
     let text = "";
-    if (ext === "pdf") text = (await pdf(buffer)).text;
-    if (ext === "docx") text = (await mammoth.extractRawText({ buffer })).value;
-    if (ext === "txt") text = buffer.toString("utf8");
+    if (ext === "pdf") text = (await parsePdf(new Uint8Array(bytes))).text;
+    if (ext === "docx") text = (await mammoth.extractRawText({ buffer: Buffer.from(bytes) })).value;
+    if (ext === "txt") text = new TextDecoder().decode(bytes);
     text = text.replace(/\u0000/g, "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
     if (text.length < 40) return NextResponse.json({ error: "Very little readable text was found. This may be a scanned PDF; export a text-readable copy or upload TXT." }, { status: 422 });
     if (text.length > 60_000) text = text.slice(0, 60_000);

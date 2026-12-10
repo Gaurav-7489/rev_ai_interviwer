@@ -3,55 +3,72 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
 import type { RoomView } from "@/components/InterviewRoom3D";
+import type { StudioPose } from "@/components/InterviewStudio3D";
 
-const Room = dynamic(() => import("@/components/InterviewRoom3D").then((module) => module.InterviewRoom3D), { ssr: false });
+const Room = dynamic(() => import("@/components/InterviewRoom3D").then((mod) => mod.InterviewRoom3D), { ssr: false });
+const Studio = dynamic(() => import("@/components/InterviewStudio3D").then((mod) => mod.InterviewStudio3D), { ssr: false });
 
 export type SceneMode = "auto" | "low" | "still";
-export type InterviewerPose = "idle" | "reviewing" | "speaking";
 
-export function RoomBackdrop({ view, mode, motion, photo, pose }: {
+function LiveStage({ view, lightweight, pose, speechLevel, onFailure }: {
+  view: RoomView;
+  lightweight: boolean;
+  pose: StudioPose;
+  speechLevel: number;
+  onFailure: () => void;
+}) {
+  const [ready, setReady] = useState(false);
+  const onReady = useCallback(() => setReady(true), []);
+  const studio = view === "interview";
+  return (
+    <div className={`room-webgl ${ready ? "is-loaded" : ""}`} data-scene-ready={ready} data-scene={studio ? "live-interviewer" : "executive-suite"}>
+      {studio
+        ? <Studio pose={pose} speechLevel={speechLevel} lightweight={lightweight} onReady={onReady} onFailure={onFailure} />
+        : <Room view={view} still={false} quality={lightweight ? "low" : "auto"} onReady={onReady} onFailure={onFailure} />}
+    </div>
+  );
+}
+
+export function RoomBackdrop({ view, mode, motion, pose, speechLevel }: {
   view: RoomView;
   mode: SceneMode;
   motion: boolean;
-  photo: boolean;
-  pose: InterviewerPose;
+  pose: StudioPose;
+  speechLevel: number;
 }) {
   const [available, setAvailable] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [ready, setReady] = useState(false);
+  const [compact, setCompact] = useState(false);
 
   useEffect(() => {
+    const media = matchMedia("(max-width: 820px), (pointer: coarse)");
+    const info = () => setCompact(media.matches);
+    info();
+    media.addEventListener("change", info);
     const work = window.setTimeout(() => {
-      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        const canvas = document.createElement("canvas");
-        try {
-          const context = canvas.getContext("webgl2", { failIfMajorPerformanceCaveat: true });
-          setAvailable(Boolean(context));
-          context?.getExtension("WEBGL_lose_context")?.loseContext();
-        } catch { setAvailable(false); }
-      }
+      const canvas = document.createElement("canvas");
+      try {
+        const context = canvas.getContext("webgl2", { failIfMajorPerformanceCaveat: true });
+        setAvailable(Boolean(context));
+        context?.getExtension("WEBGL_lose_context")?.loseContext();
+      } catch { setAvailable(false); }
     }, 0);
-    return () => window.clearTimeout(work);
+    return () => {
+      media.removeEventListener("change", info);
+      window.clearTimeout(work);
+    };
   }, []);
 
-  const onReady = useCallback(() => setReady(true), []);
-  const onFailure = useCallback(() => { setFailed(true); setReady(false); }, []);
-  const staticMode = mode === "still" || !motion || !available || failed;
-  // Release the renderer and its lighting pass as soon as the photographic portrait takes over.
-  const showRoom = !staticMode && !photo;
+  const onFailure = useCallback(() => setFailed(true), []);
+  const studio = view === "interview";
+  const live = mode !== "still" && motion && available && !failed;
 
   return (
     <div className="room-backdrop" aria-hidden="true">
       <div className={`room-still room-still--${view}`} />
-      {showRoom && <div className={`room-webgl ${ready ? "is-loaded" : ""}`} data-scene-ready={ready}>
-        <Room view={view} still={!motion} quality={mode === "low" ? "low" : "auto"} onReady={onReady} onFailure={onFailure} />
-      </div>}
-      {photo && <div className={`photo-stage photo-stage--${pose}`}>
-        <div className="photo-frame photo-idle" />
-        <div className="photo-frame photo-reviewing" />
-        <div className="photo-frame photo-speaking" />
-      </div>}
-      <div className={`scene-grade scene-grade--${photo ? "portrait" : view}`} />
+      {live && <LiveStage key={studio ? "studio" : "suite"} view={view}
+        lightweight={mode === "low" || studio && compact} pose={pose} speechLevel={speechLevel} onFailure={onFailure} />}
+      <div className={`scene-grade scene-grade--${view}`} />
     </div>
   );
 }

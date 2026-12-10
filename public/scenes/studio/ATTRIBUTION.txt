@@ -1,0 +1,14 @@
+AI HR Live Interview Studio
+
+Human head derived from “Infinite, 3D Head Scan” by Lee Perry-Smith.
+Model and skin maps distributed by Morgan McGuire and Guedis Cardenas;
+FBX adaptation by Keijiro Takahashi.
+
+Source: https://github.com/keijiro/InfiniteScan
+License: Creative Commons Attribution 3.0 Unported
+https://creativecommons.org/licenses/by/3.0/
+
+AI HR adapted the scan for seated framing, created the eyes,
+articulated head and jaw, body, clothing, studio, and lighting, and optimized
+the mesh and textures for web delivery. The studio and still are original
+AI HR assets. The Sketchfab Interview Setup was used as a visual reference.

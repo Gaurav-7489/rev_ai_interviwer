@@ -6,7 +6,7 @@ This repository is a functional local-first implementation for a college final-y
 
 ## What works
 
-- A real-time React Three Fiber reception and executive suite with moving doors and a first-person camera approach. At the seat, the default interviewer uses original attentive, speaking, and review photo plates.
+- A real-time React Three Fiber reception and executive suite with moving doors and a first-person camera approach. At the seat, an articulated 3D human interviewer sits in a studio with practical lighting and a boom microphone.
 - WebGL detection, reduced motion, and offline-rendered room images for the still scene.
 - PDF, DOCX, and TXT extraction with file type/size validation and scanned-PDF guidance.
 - Optional structured resume analysis through a server-only Groq client.
@@ -212,7 +212,7 @@ Verified on 9 December 2026:
 ## Known limitations
 
 - Voice capture currently uses an explicit record/stop control rather than production-grade continuous voice-activity detection. This is intentionally described as turn-based, not full duplex.
-- The default interviewer switches among original photographic poses. No animated character rig or phoneme-driven lip synchronization ships with the app.
+- The 3D interviewer uses head articulation, blinking, expressions, and audio-amplitude jaw movement. Browser SpeechSynthesis cannot expose a waveform to the app. Phoneme-level lip synchronization remains future work.
 - Camera support currently covers permission, preview, on/off state, and disconnection fallback; MediaPipe face/multi-person/lighting checks are not yet included.
 - Invitation tokens can be generated and stored, but a complete invitation redemption/email workflow is future work.
 - Candidate interview persistence is represented in the relational schema; the browser demo keeps the active transcript in local storage and report in session storage. Wiring every live turn to an invitation-owned database session remains future work.
@@ -268,4 +268,4 @@ npm run setup:check  # report missing or weak configuration
 
 ## Asset and license record
 
-The executive suite mesh, furniture, veneer, skyline, and still renders were authored for this project. The Draco-compressed model and WebP renders live in `public/scenes`. The bundled Draco decoder is from the installed Three.js distribution and ships with its Apache 2.0 notice. The original project-owned interviewer plates and SIL Open Font License typefaces remain in use. See [DESIGN.md](DESIGN.md) for the scene, design system, and fallback behavior.
+The executive suite mesh, furniture, veneer, skyline, and still renders were authored for this project. The Draco-compressed model and WebP renders live in `public/scenes`. The bundled Draco decoder is from the installed Three.js distribution and ships with its Apache 2.0 notice. The default 3D host adapts Lee Perry-Smith’s Infinite scan under CC BY 3.0. The studio includes original furnishings and a matched fallback still. Inter is self-hosted under the SIL Open Font License. Attribution is available inside Scene settings. See [DESIGN.md](DESIGN.md) for the scene, design system, and fallback behavior.

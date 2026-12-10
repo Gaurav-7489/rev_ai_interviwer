@@ -55,13 +55,11 @@ export default function InterviewPage() {
   const [motion, setMotion] = useState(true);
   const [systemReduced, setSystemReduced] = useState(false);
   const [mode, setMode] = useState<SceneMode>("auto");
-  const [portrait, setPortrait] = useState(true);
-  const [arrived, setArrived] = useState(false);
+  const [skipApproach, setSkipApproach] = useState(false);
   const [answer, setAnswer] = useState("");
   const candidateHeading = useRef<HTMLHeadingElement>(null);
   const transcriptScroll = useRef<HTMLDivElement>(null);
   const motionEnabled = motion && !systemReduced && mode !== "still";
-  const photoVisible = seatEntered && portrait && (arrived || !motionEnabled);
   const taskBusy = ["RESUME_UPLOADING", "RESUME_PROCESSING", "GREETING", "THINKING", "TRANSCRIBING", "RECONNECTING", "COMPLETING", "REPORT_GENERATING"].includes(state);
   const completing = seatEntered && ["COMPLETING", "REPORT_GENERATING", "COMPLETED"].includes(state);
   const existingReport = useSyncExternalStore(subscribe, hasReport, () => false);
@@ -80,12 +78,6 @@ export default function InterviewPage() {
   }, []);
 
   useEffect(() => {
-    if (!seatEntered) return;
-    const timer = window.setTimeout(() => setArrived(true), motionEnabled ? 1300 : 0);
-    return () => window.clearTimeout(timer);
-  }, [motionEnabled, seatEntered]);
-
-  useEffect(() => {
     if (preparing && !seatEntered) candidateHeading.current?.focus();
   }, [preparing, seatEntered]);
 
@@ -100,8 +92,8 @@ export default function InterviewPage() {
   };
   const prepare = (skip: boolean) => {
     const image = new Image();
-    image.src = "/scenes/interviewer-idle.webp";
-    if (skip) setMotion(false);
+    image.src = "/scenes/studio/still.webp";
+    setSkipApproach(skip);
     setPreparing(true);
   };
   const answerWithText = (event: FormEvent) => {
@@ -117,7 +109,7 @@ export default function InterviewPage() {
   const restart = () => {
     session.newInterview();
     setPreparing(false);
-    setArrived(false);
+    setSkipApproach(false);
     setMedia(false);
     setPrivacy(false);
     setAnswer("");
@@ -144,7 +136,7 @@ export default function InterviewPage() {
       </header>
 
       <section className={`candidate-scene candidate-scene--${view}`} aria-label={seatEntered ? "Interview room" : "Candidate onboarding"}>
-        <RoomBackdrop view={view} mode={mode} motion={motionEnabled} photo={photoVisible}
+        <RoomBackdrop view={view} mode={mode} motion={motionEnabled && (!skipApproach || seatEntered)} speechLevel={session.level}
           pose={state === "SPEAKING" ? "speaking" : state === "THINKING" || state === "RESUME_PROCESSING" ? "reviewing" : "idle"} />
 
         {!preparing && !seatEntered && <div className="reception-copy">
@@ -266,10 +258,10 @@ export default function InterviewPage() {
           <p>Allow AI HR to request access when you turn on the camera or record an answer. Video stays on this device. Recorded answers are sent for transcription.</p>
           <div className="dialog-actions"><button className="button button--outline" onClick={() => setDialog(null)}>Keep media off</button><button className="button button--primary" onClick={() => { updateMedia(true); setDialog(null); }}>Allow requests</button></div>
         </> : <>
-          <label className="setting-select">Scene detail<select value={mode} onChange={(event) => setMode(event.target.value as SceneMode)}><option value="auto">Adaptive 3D</option><option value="low">Lightweight 3D</option><option value="still">Still imagery</option></select></label>
-          <label className="setting-check"><input type="checkbox" checked={motionEnabled} disabled={systemReduced || mode === "still"} onChange={(event) => setMotion(event.target.checked)} /> Camera movement</label>
-          <label className="setting-check"><input type="checkbox" checked={portrait} onChange={(event) => setPortrait(event.target.checked)} /> Photographic interviewer</label>
+          <label className="setting-select">Scene detail<select value={mode} onChange={(event) => setMode(event.target.value as SceneMode)}><option value="auto">Adaptive 3D</option><option value="low">Lightweight 3D</option><option value="still">Still studio</option></select></label>
+          <label className="setting-check"><input type="checkbox" checked={motionEnabled} disabled={systemReduced || mode === "still"} onChange={(event) => setMotion(event.target.checked)} /> Scene animation</label>
           {(seatEntered || preparing) && <label className="setting-check"><input type="checkbox" checked={media} disabled={!privacy || completing} onChange={(event) => updateMedia(event.target.checked)} /> Allow media requests</label>}
+          <a className="studio-credit" href="/scenes/studio/ATTRIBUTION.txt" target="_blank" rel="noreferrer">3D model credits <ArrowUpRight size={13} /></a>
         </>}
       </InterviewDialog>}
     </main>

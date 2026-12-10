@@ -11,7 +11,8 @@ This repository is a functional local-first implementation for a college final-y
 - PDF, DOCX, and TXT extraction with file type/size validation and scanned-PDF guidance.
 - Optional structured resume analysis through a server-only Groq client.
 - Explicit 15-state interview state machine with persisted resume/transcript recovery.
-- Turn-based audio capture, Groq Whisper transcription, browser speech synthesis, captions, and typed-answer fallback.
+- Hands-free turn taking: after each question the mic opens on its own, detects when the candidate starts and stops talking, and sends the answer for Groq Whisper transcription. Push-to-talk, captions, and typed answers remain available.
+- A per-turn interview plan (resume, projects, technical, problem solving, behavioral, candidate questions, wrap-up) with a server-side guard that rejects repeated questions and strips stock filler phrases from Maya's replies.
 - Spoken questions and follow-ups, captions, a candidate transcript, and a ten-minute session timer. The underlying transcript-only stop rule still concludes a conversation at 5%.
 - Groq response-header diagnostics in the protected HR workspace show the last observed organization-wide usage snapshot in that browser.
 - Camera preview with optional participation, stream cleanup, echo cancellation, and noise suppression.

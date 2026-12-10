@@ -3,7 +3,7 @@
 import Link from "next/link";
 import {
   ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Camera, CameraOff, Captions, Check, CircleStop, Clock3,
-  FileText, Keyboard, LoaderCircle, LockKeyhole, Mic, Pause, Play, Send, Settings2, Upload, Volume2, VolumeX, X,
+  FileText, Keyboard, LoaderCircle, LockKeyhole, Mic, MicOff, Pause, Play, Send, Settings2, Upload, Volume2, VolumeX, X,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Brand } from "@/components/Brand";
@@ -208,7 +208,7 @@ export default function InterviewPage() {
                 <span>I consent to AI processing of my résumé and answers for this interview and its advisory assessment.</span>
               </label>
               <label><input type="checkbox" checked={media} disabled={!privacy} onChange={(event) => updateMedia(event.target.checked)} />
-                <span>Allow optional microphone and camera access. Audio is sent for transcription when I submit a spoken answer. Video stays on this device.</span>
+                <span>Allow optional microphone and camera access. Maya listens after each question, and my answer is sent for transcription when I stop talking. Video stays on this device.</span>
               </label>
             </div>
             <div className="device-checks">
@@ -222,7 +222,7 @@ export default function InterviewPage() {
               </button>
               {resumeText && <button className="button button--quiet" onClick={discardSaved}>{previousSession ? "Discard saved session" : "Remove résumé"}</button>}
             </div>
-            <p className="setup-footnote">You can type every answer. Camera use is optional.</p>
+            <p className="setup-footnote">With the mic on, just talk after each question. Maya sends your answer when you pause. You can also type.</p>
           </section>
         </div>}
 
@@ -231,7 +231,7 @@ export default function InterviewPage() {
         {seatEntered && !completing && <>
           <div className="room-status" role="status">
             {taskBusy ? <LoaderCircle size={15} className="spinner" /> : <span className={`status-dot ${recording ? "is-recording" : ""}`} />}
-            {recording ? "Recording your answer" : labels[state]}
+            {recording ? (session.hearing ? "Hearing you. Pause when you're done" : "Listening. Go ahead") : labels[state]}
             {(recording || session.level > .025) && <span className="sound-meter" aria-hidden="true">
               {[.55, .85, 1, .75, .45].map((weight, index) => <i key={index} style={{ height: 3 + session.level * weight * 15 }} />)}
             </span>}
@@ -244,18 +244,20 @@ export default function InterviewPage() {
             {captions && turn && <div className="interviewer-caption">
               <div className="caption-heading"><span>Maya · AI interviewer</span>
                 <button type="button" className="icon-only caption-replay" aria-label="Replay question" title="Replay question"
-                  onClick={() => { stopGuide(); session.replayQuestion(); }} disabled={state !== "LISTENING" || recording}><Volume2 size={15} /></button>
+                  onClick={() => { stopGuide(); session.replayQuestion(); }} disabled={state !== "LISTENING"}><Volume2 size={15} /></button>
               </div>
               <p aria-live="polite">{turn.content}</p>
             </div>}
             <nav className="interview-dock" aria-label="Interview controls">
               <button type="button" className="dock-answer" disabled={state !== "LISTENING" && !recording} onClick={() => controlMedia("mic")}>
-                {recording ? <CircleStop size={20} /> : <Mic size={20} />}<span>{recording ? "Stop & send" : "Answer"}</span>
+                {recording ? <Send size={20} /> : <Mic size={20} />}<span>{recording ? "Send now" : "Answer"}</span>
               </button>
+              <button type="button" aria-pressed={session.handsFree} title="Open the mic automatically after each question and send when you stop talking"
+                onClick={session.toggleHandsFree}>{session.handsFree ? <Mic size={18} /> : <MicOff size={18} />}<span>{session.handsFree ? "Hands-free" : "Push to talk"}</span></button>
               <button type="button" aria-pressed={Boolean(camera)} onClick={() => controlMedia("camera")}>{camera ? <Camera size={18} /> : <CameraOff size={18} />}<span>Camera</span></button>
               <button type="button" aria-pressed={captions} onClick={() => setCaptions(!captions)}><Captions size={18} /><span>Captions</span></button>
               <button type="button" aria-expanded={transcriptOpen} aria-controls="transcript-panel" onClick={() => setTranscriptOpen(!transcriptOpen)}><FileText size={18} /><span>Transcript</span></button>
-              <button type="button" disabled={recording || (state !== "LISTENING" && state !== "PAUSED")} onClick={() => store.setState(state === "PAUSED" ? "LISTENING" : "PAUSED", true)}>
+              <button type="button" disabled={state !== "LISTENING" && state !== "PAUSED"} onClick={session.togglePause}>
                 {state === "PAUSED" ? <Play size={17} /> : <Pause size={17} />}<span>{state === "PAUSED" ? "Resume" : "Pause"}</span>
               </button>
               <button type="button" className="dock-end" onClick={() => setDialog("end")}><CircleStop size={18} /><span>End</span></button>
@@ -272,9 +274,9 @@ export default function InterviewPage() {
             </div>
             <form onSubmit={answerWithText}>
               <label htmlFor="typed-answer">Type an answer</label>
-              <div><textarea id="typed-answer" value={answer} onChange={(event) => setAnswer(event.target.value)} autoFocus
+              <div><textarea id="typed-answer" value={answer} onChange={(event) => { setAnswer(event.target.value); if (recording) session.holdListening(); }} autoFocus
                 rows={3} maxLength={6000} placeholder="Write your response…" />
-              <button className="icon-only" type="submit" aria-label="Send typed answer" disabled={state !== "LISTENING" || recording || !answer.trim()}><Send size={19} /></button></div>
+              <button className="icon-only" type="submit" aria-label="Send typed answer" disabled={state !== "LISTENING" || !answer.trim()}><Send size={19} /></button></div>
             </form>
           </aside>}
         </>}

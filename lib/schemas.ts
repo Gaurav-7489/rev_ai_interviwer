@@ -29,6 +29,7 @@ export const interviewRequestSchema = z.object({
   jobTitle: z.string().min(1).max(200),
   messages: z.array(messageSchema).max(50),
   currentInterest: z.number().int().min(0).max(100).default(100),
+  elapsedSeconds: z.number().min(0).max(36000).optional(),
 });
 
 export const assessmentSchema = z.object({

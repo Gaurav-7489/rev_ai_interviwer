@@ -9,8 +9,18 @@ import { useAudioMeter } from "./use-audio-meter";
 
 export const jobTitle = "Junior Software Developer";
 const duration = 600;
+// Hands-free turn taking: stop after this much quiet once the candidate has spoken.
+const endOfTurnSilenceMs = 1800;
+const minSpeechMs = 300;
+const noSpeechTimeoutMs = 30000;
+const maxAnswerMs = 150000;
 const formats = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
 type Retry = "turn" | "report" | "answer" | "resume";
+
+// Whisper tends to invent these from silence or background noise.
+function isNoise(text: string) {
+  return !text || /^(thank you|thanks|thanks for watching|you|bye|okay|uh|um|hmm|\.|\s)*[.!?]*$/i.test(text.trim());
+}
 
 async function jsonPost(path: string, data: unknown, signal?: AbortSignal) {
   return fetch(path, {
@@ -31,6 +41,12 @@ export function useInterviewSession() {
   const [retry, setRetry] = useState<Retry | null>(null);
   const [endedWithoutReport, setEndedWithoutReport] = useState(false);
   const [seatEntered, setSeatEntered] = useState(false);
+  const [mediaOn, setMediaOn] = useState(false);
+  const [handsFree, setHandsFree] = useState(true);
+  const [hearing, setHearing] = useState(false);
+  const vad = useRef<(() => void) | null>(null);
+  const heldAtTurn = useRef(-1);
+  const recordRef = useRef<(auto?: boolean) => Promise<void>>(async () => {});
   const cameraRef = useRef<MediaStream | null>(null);
   const micRef = useRef<MediaStream | null>(null);
   const mediaAllowed = useRef(false);
@@ -66,7 +82,14 @@ export function useInterviewSession() {
     stopMeter();
   }, [stopMeter]);
 
+  const stopVad = useCallback(() => {
+    vad.current?.();
+    vad.current = null;
+    setHearing(false);
+  }, []);
+
   const stopDevices = useCallback(() => {
+    stopVad();
     if (recorder.current) {
       recorder.current.onstop = null;
       if (recorder.current.state !== "inactive") recorder.current.stop();
@@ -80,7 +103,22 @@ export function useInterviewSession() {
     setMicStatus("off");
     setRecording(false);
     stopMeter();
-  }, [stopMeter]);
+  }, [stopMeter, stopVad]);
+
+  /** Drops an in-progress recording without sending it. */
+  const abortRecording = useCallback(() => {
+    const capture = recorder.current;
+    if (!capture) return;
+    stopVad();
+    capture.onstop = null;
+    capture.ondataavailable = null;
+    if (capture.state !== "inactive") capture.stop();
+    recorder.current = null;
+    micRef.current?.getTracks().forEach((track) => track.stop());
+    micRef.current = null;
+    setRecording(false);
+    stopMeter();
+  }, [stopMeter, stopVad]);
 
   useEffect(() => () => {
     work.current?.abort();
@@ -90,6 +128,7 @@ export function useInterviewSession() {
 
   const allowMedia = (allowed: boolean) => {
     mediaAllowed.current = allowed;
+    setMediaOn(allowed);
     if (!allowed) stopDevices();
   };
 
@@ -213,7 +252,9 @@ export function useInterviewSession() {
 
   const replayQuestion = () => {
     const { state, transcript } = useInterviewStore.getState();
-    if (state !== "LISTENING" || recorder.current) return;
+    if (state !== "LISTENING") return;
+    abortRecording();
+    heldAtTurn.current = -1;
     const latest = [...transcript].reverse().find((turn) => turn.role === "assistant");
     if (latest) {
       interviewerAudioRef.current = true;
@@ -226,13 +267,14 @@ export function useInterviewSession() {
     if (work.current) return;
     const controller = new AbortController();
     work.current = controller;
-    const { resumeText, interestLevel } = useInterviewStore.getState();
+    const { resumeText, interestLevel, startedAt } = useInterviewStore.getState();
+    const elapsedSeconds = startedAt ? Math.max(0, Math.round((Date.now() - startedAt) / 1000)) : 0;
     setNotice("");
     setRetry(null);
     setState(messages.length ? "THINKING" : "GREETING", true);
     try {
       const response = await jsonPost("/api/interview", {
-        resume: resumeText.slice(0, 18000), jobTitle, messages: messages.slice(-50), currentInterest: interestLevel,
+        resume: resumeText.slice(0, 18000), jobTitle, messages: messages.slice(-50), currentInterest: interestLevel, elapsedSeconds,
       }, controller.signal);
       const data = await response.json();
       if (controller.signal.aborted) return;
@@ -323,15 +365,82 @@ export function useInterviewSession() {
   const submitAnswer = (raw: string) => {
     const answer = raw.trim().slice(0, 6000);
     const { state, transcript } = useInterviewStore.getState();
-    if (!answer || work.current || recorder.current || !["LISTENING", "TRANSCRIBING"].includes(state)) return false;
+    if (!answer || work.current || !["LISTENING", "TRANSCRIBING"].includes(state)) return false;
+    abortRecording();
     const turn = { role: "user", content: answer } as const;
     addTurn(turn);
     void callInterviewer([...transcript, turn]);
     return true;
   };
 
-  const recordAnswer = async () => {
-    if (recorder.current?.state === "recording") { recorder.current.stop(); return; }
+  /** Listens to the open mic and ends the answer after the candidate stops talking. */
+  const watchForEndOfTurn = (stream: MediaStream, capture: MediaRecorder) => {
+    stopVad();
+    if (!window.AudioContext) return;
+    let context: AudioContext;
+    try { context = new AudioContext(); } catch { return; }
+    const source = context.createMediaStreamSource(stream);
+    const analyser = context.createAnalyser();
+    // A long buffer means a busy main thread (3D scene, slow device) can't skip past speech between checks.
+    analyser.fftSize = 32768;
+    source.connect(analyser);
+    void context.resume().catch(() => {});
+    const samples = new Float32Array(analyser.fftSize);
+    const frameSize = Math.max(1, Math.round(context.sampleRate * 0.02));
+    const started = performance.now();
+    const calibration: number[] = [];
+    let previous = started;
+    let speechMs = 0;
+    let lastVoice = 0;
+    let heard = false;
+    const timer = window.setInterval(() => {
+      if (recorder.current !== capture || capture.state !== "recording") { stopVad(); return; }
+      const now = performance.now();
+      const elapsed = now - started;
+      const sinceLast = Math.min(now - previous, (samples.length / context.sampleRate) * 1000);
+      previous = now;
+      analyser.getFloatTimeDomainData(samples);
+      // Split only the audio that arrived since the last check into 20 ms frames.
+      const fresh = Math.min(samples.length, Math.round((sinceLast / 1000) * context.sampleRate));
+      const frames: number[] = [];
+      for (let end = samples.length; end - frameSize >= samples.length - fresh; end -= frameSize) {
+        let energy = 0;
+        for (let index = end - frameSize; index < end; index += 1) energy += samples[index] * samples[index];
+        frames.push(Math.sqrt(energy / frameSize));
+      }
+      if (elapsed < 450) { calibration.push(...frames); return; }
+      const sorted = [...calibration].sort((a, b) => a - b);
+      const floor = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0.004;
+      const threshold = Math.min(0.06, Math.max(0.012, floor * 3));
+      // frames[0] is the newest frame.
+      const newestVoiced = frames.findIndex((level) => level > threshold);
+      const voicedMs = frames.filter((level) => level > threshold).length * 20;
+      if (voicedMs) {
+        speechMs += voicedMs;
+        lastVoice = now - newestVoiced * 20;
+        if (!heard && speechMs >= minSpeechMs) { heard = true; setHearing(true); }
+      } else if (!heard) {
+        speechMs = Math.max(0, speechMs - sinceLast / 2);
+      }
+      if ((heard && now - lastVoice > endOfTurnSilenceMs) || elapsed > maxAnswerMs) {
+        stopVad();
+        capture.stop();
+      } else if (!heard && elapsed > noSpeechTimeoutMs) {
+        heldAtTurn.current = useInterviewStore.getState().transcript.length;
+        abortRecording();
+        setNotice("I didn't hear anything. Press Answer when you're ready, or type your answer.");
+      }
+    }, 100);
+    vad.current = () => {
+      window.clearInterval(timer);
+      source.disconnect();
+      analyser.disconnect();
+      void context.close().catch(() => {});
+    };
+  };
+
+  const recordAnswer = async (auto = false) => {
+    if (recorder.current?.state === "recording") { if (!auto) recorder.current.stop(); return; }
     if (recorder.current || work.current || useInterviewStore.getState().state !== "LISTENING") return;
     if (!window.MediaRecorder) { setNotice("This browser cannot record audio. Use the typed answer option."); return; }
     const stream = await requestMic();
@@ -343,17 +452,23 @@ export function useInterviewSession() {
       recorder.current = capture;
       capture.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
       capture.onerror = () => {
+        heldAtTurn.current = useInterviewStore.getState().transcript.length;
         stopDevices();
         setNotice("Audio recording stopped unexpectedly. You can retry or type your answer.");
       };
       capture.onstop = async () => {
+        stopVad();
         recorder.current = null;
         setRecording(false);
         stopMeter();
         stream.getTracks().forEach((track) => track.stop());
         micRef.current = null;
         const blob = new Blob(chunks, { type: capture.mimeType });
-        if (blob.size < 900) { setNotice("No speech was captured. Try again or type your answer."); return; }
+        if (blob.size < 900) {
+          heldAtTurn.current = useInterviewStore.getState().transcript.length;
+          setNotice("No speech was captured. Press Answer to try again, or type your answer.");
+          return;
+        }
         const controller = new AbortController();
         work.current = controller;
         setState("TRANSCRIBING", true);
@@ -364,10 +479,17 @@ export function useInterviewSession() {
           const response = await fetch("/api/transcribe", { method: "POST", body: form, signal: controller.signal });
           const data = await response.json();
           if (controller.signal.aborted) return;
+          const text = typeof data.text === "string" ? data.text.trim() : "";
+          if (response.status === 422 || (response.ok && isNoise(text))) {
+            work.current = null;
+            setNotice("I didn't catch that. Go ahead and answer again.");
+            setState("LISTENING", true);
+            return;
+          }
           if (!response.ok) throw new Error(data.error || "Transcription failed.");
           if (data.rateLimit) setRateLimit(data.rateLimit);
           work.current = null;
-          if (!submitAnswer(data.text)) setState("LISTENING", true);
+          if (!submitAnswer(text)) setState("LISTENING", true);
         } catch (reason) {
           if (!controller.signal.aborted) failure(reason, "Transcription failed.", "answer");
         } finally { if (work.current === controller) work.current = null; }
@@ -376,12 +498,49 @@ export function useInterviewSession() {
       setRecording(true);
       setNotice("");
       try { startMeter(stream); } catch { /* Recording can continue without metering. */ }
+      watchForEndOfTurn(stream, capture);
     } catch {
       recorder.current = null;
       stream.getTracks().forEach((track) => track.stop());
       micRef.current = null;
       setNotice("Audio recording could not start. You can type your answer.");
     }
+  };
+
+  useEffect(() => { recordRef.current = recordAnswer; });
+
+  // Open the mic on its own once Maya has finished her question.
+  useEffect(() => {
+    if (!seatEntered || !handsFree || !mediaOn || store.state !== "LISTENING" || recording) return;
+    if (micStatus === "blocked" || heldAtTurn.current === store.transcript.length) return;
+    const timer = window.setTimeout(() => {
+      if (useInterviewStore.getState().state === "LISTENING" && !recorder.current && !work.current) void recordRef.current(true);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [handsFree, mediaOn, micStatus, recording, seatEntered, store.state, store.transcript.length]);
+
+  const toggleHandsFree = () => {
+    const next = !handsFree;
+    setHandsFree(next);
+    heldAtTurn.current = -1;
+    if (!next) abortRecording();
+  };
+
+  const togglePause = () => {
+    const { state } = useInterviewStore.getState();
+    if (state === "PAUSED") { heldAtTurn.current = -1; setState("LISTENING", true); }
+    else if (state === "LISTENING") { abortRecording(); setState("PAUSED", true); }
+  };
+
+  /** Stops listening for this question, e.g. when the candidate starts typing. */
+  const holdListening = () => {
+    heldAtTurn.current = useInterviewStore.getState().transcript.length;
+    abortRecording();
+  };
+
+  const manualAnswer = () => {
+    heldAtTurn.current = -1;
+    void recordAnswer(false);
   };
 
   const upload = async (file?: File) => {
@@ -416,6 +575,7 @@ export function useInterviewSession() {
     stopDevices();
     setEndedWithoutReport(false);
     setSeatEntered(false);
+    heldAtTurn.current = -1;
     setRetry(null);
     setNotice("");
     mediaAllowed.current = false;
@@ -440,6 +600,7 @@ export function useInterviewSession() {
   };
 
   const recover = () => {
+    heldAtTurn.current = -1;
     if (retry === "report") void finishInterview();
     else if (retry === "turn") void callInterviewer(useInterviewStore.getState().transcript);
     else setState("LISTENING", true);
@@ -448,7 +609,7 @@ export function useInterviewSession() {
   return {
     store, seatEntered, camera, cameraBlocked, micStatus, recording, notice, setNotice, retry,
     secondsRemaining, level: audioMeter.level, endedWithoutReport, allowMedia, requestCamera, testMic,
-    recordAnswer, upload, enterSeat, submitAnswer, recover, finishInterview, newInterview,
-    interviewerAudio, toggleInterviewerAudio, replayQuestion,
+    recordAnswer: manualAnswer, upload, enterSeat, submitAnswer, recover, finishInterview, newInterview,
+    interviewerAudio, toggleInterviewerAudio, replayQuestion, handsFree, toggleHandsFree, togglePause, hearing, holdListening,
   };
 }

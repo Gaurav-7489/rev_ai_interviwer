@@ -3,7 +3,7 @@
 import Link from "next/link";
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, Camera, CameraOff, Captions, Check, CircleStop, Clock3, Download,
-  FileText, Keyboard, LoaderCircle, LockKeyhole, Mic, MicOff, Pause, Play, Send, Settings2, Upload, Volume2, VolumeX, X,
+  FileText, Keyboard, LoaderCircle, Mic, MicOff, Pause, Play, Send, Settings2, Upload, Volume2, VolumeX, X,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Brand } from "@/components/Brand";
@@ -284,8 +284,6 @@ export default function InterviewPage() {
       </section>
 
       <footer className="candidate-footer">
-        <span><LockKeyhole size={13} /> Private candidate session</span>
-        {!seatEntered && <span className="footer-instruction">Camera optional <i /> Typed answers available</span>}
         <button className="button button--quiet" onClick={() => setDialog("settings")}><Settings2 size={16} /> Scene settings</button>
         {unavailable && <span className="voice-guide-note" role="status">Device voice unavailable</span>}
       </footer>

@@ -55,12 +55,25 @@ Copy `.env.example` to `.env`. Never commit `.env`, resumes, API keys, or the SQ
 | `GROQ_CHAT_MODEL` | Interview and assessment model | `openai/gpt-oss-20b` |
 | `GROQ_STT_MODEL` | Speech recognition | `whisper-large-v3-turbo` |
 | `GROQ_TTS_MODEL` | Optional Groq speech model | `canopylabs/orpheus-v1-english` |
+| `GROQ_CHAT_FALLBACK_MODELS` | Models tried in order when the primary is rate-limited or out of tokens | `llama-3.3-70b-versatile,llama-3.1-8b-instant` |
+| `GROQ_STT_FALLBACK_MODELS` | Speech models tried after the primary | `whisper-large-v3` |
+| `BACKUP_AI_BASE_URL` / `BACKUP_AI_API_KEY` | Optional OpenAI-compatible backup provider, used only after every Groq attempt fails | none |
+| `BACKUP_AI_CHAT_MODEL` / `BACKUP_AI_STT_MODEL` / `BACKUP_AI_TTS_MODEL` | Models for the backup provider; leave blank to skip that capability | none |
 | `TTS_PROVIDER` | Voice output provider | `browser` |
 | `AUTH_SECRET` | Signs admin session cookies | no production default |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Local administrator | sample values only |
 | `APP_URL` | Local origin | `http://localhost:3000` |
 
 The model defaults were checked against the [Groq model documentation](https://console.groq.com/docs/models), [speech-to-text guide](https://console.groq.com/docs/speech-to-text), and [text-to-speech guide](https://console.groq.com/docs/text-to-speech). They remain environment variables because provider availability changes.
+
+### Reliability
+
+An interview never stops because an AI service fails. Each AI request tries, in order: the primary Groq model, the Groq backup models (each has its own quota), then the optional backup provider. If all of them fail, the app continues with:
+
+- scripted interview questions and a transcript-only report, marked as a fallback so no score is implied;
+- the browser's voice when AI speech is unavailable;
+- typed answers when speech-to-text is unavailable, with the microphone held rather than retried in a loop;
+- a still image in place of the 3D scene if WebGL is lost.
 
 ## Architecture
 

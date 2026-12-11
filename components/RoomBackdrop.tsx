@@ -65,6 +65,18 @@ export function RoomBackdrop({ view, mode, motion, pose, speechLevel }: {
   const studio = view === "interview";
   const live = wants3D && available && !failed;
 
+  // A lost WebGL context (GPU reset, memory pressure, backgrounded tab) must never leave an empty or frozen
+  // scene. Listening in the capture phase catches the event even if the scene's own listener is not attached yet.
+  useEffect(() => {
+    if (!live) return;
+    const lost = (event: Event) => {
+      event.preventDefault();
+      setFailed(true);
+    };
+    document.addEventListener("webglcontextlost", lost, true);
+    return () => document.removeEventListener("webglcontextlost", lost, true);
+  }, [live]);
+
   return (
     <div className="room-backdrop" aria-hidden="true">
       <div className="room-still room-still--portrait" />

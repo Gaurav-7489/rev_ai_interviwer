@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getGroq } from "@/lib/groq";
+import { AiUnavailableError, anyProviderConfigured, synthesizeSpeech } from "@/lib/ai-providers";
 import { forwardGroqRateHeaders } from "@/lib/groq-rate-limit";
 
 export const runtime = "nodejs";
@@ -10,30 +10,31 @@ const speechRequestSchema = z.object({
 });
 
 export async function POST(request: Request) {
+  let text: string;
   try {
-    const { text } = speechRequestSchema.parse(await request.json());
-    const groq = getGroq();
-    const { data: speech, response: groqResponse } = await groq.audio.speech.create({
-      model: process.env.GROQ_TTS_MODEL || "canopylabs/orpheus-v1-english",
-      voice: process.env.GROQ_TTS_VOICE || "hannah",
-      input: text,
-      response_format: "wav",
-    }).withResponse();
-    const audio = await speech.arrayBuffer();
-    const responseHeaders = forwardGroqRateHeaders(groqResponse.headers);
-    responseHeaders.set("content-type", "audio/wav");
-    responseHeaders.set("content-length", String(audio.byteLength));
+    text = speechRequestSchema.parse(await request.json()).text;
+  } catch {
+    return NextResponse.json({ error: "A question is required." }, { status: 400 });
+  }
+
+  try {
+    const result = await synthesizeSpeech(text);
+    const responseHeaders = result.headers ? forwardGroqRateHeaders(result.headers) : new Headers();
+    responseHeaders.set("content-type", result.value.contentType);
+    responseHeaders.set("content-length", String(result.value.audio.byteLength));
     responseHeaders.set("cache-control", "no-store");
-    return new Response(audio, { headers: responseHeaders });
+    responseHeaders.set("x-voice-provider", result.provider);
+    return new Response(result.value.audio, { headers: responseHeaders });
   } catch (error) {
-    console.error("Speech generation error", error);
-    const message = error instanceof Error ? error.message : "Speech generation failed.";
-    if (/GROQ_API_KEY/.test(message)) return NextResponse.json({ error: message }, { status: 503 });
-    if (/model_terms_required|requires terms acceptance/i.test(message)) return NextResponse.json({
+    console.warn("Speech providers unavailable; the browser voice will be used.", error instanceof Error ? error.message : error);
+    const attempts = error instanceof AiUnavailableError ? error.attempts.join(" ") : "";
+    if (/model_terms_required|requires terms acceptance/i.test(attempts)) return NextResponse.json({
       error: "Groq voice is connected, but the Orpheus model terms must be accepted once by your Groq organization administrator.",
       actionUrl: "https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english",
     }, { status: 428 });
-    if (/rate|429/i.test(message)) return NextResponse.json({ error: "Voice generation is temporarily rate-limited." }, { status: 429 });
-    return NextResponse.json({ error: "The AI voice could not be generated. Browser voice will be used instead." }, { status: 502 });
+    // No AI voice at all: 204 keeps the browser console clean, and the header tells the client to stop asking this session.
+    if (!anyProviderConfigured()) return new Response(null, { status: 204, headers: { "x-voice-block": "session" } });
+    // A transient failure: 204 with no session block, so the browser voice speaks this question and the next one retries.
+    return new Response(null, { status: 204 });
   }
 }

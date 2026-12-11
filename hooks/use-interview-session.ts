@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createDeviceUtterance } from "@/lib/device-speech";
 import { saveReport, clearReport } from "@/lib/session-report";
+import { localInterviewReply, localReport } from "@/lib/interview-fallback";
 import { readGroqRateLimit } from "@/lib/groq-rate-limit";
 import { type TranscriptTurn, useInterviewStore } from "@/store/interview";
 import { useAudioMeter } from "./use-audio-meter";
@@ -196,21 +197,27 @@ export function useInterviewSession() {
     setState("COMPLETING", true);
     setState("REPORT_GENERATING", true);
     try {
-      const response = await jsonPost("/api/report", { jobTitle, resume: resumeText.slice(0, 18000), transcript }, controller.signal);
-      const data = await response.json();
+      // The server always returns a report. If the request itself fails, a transcript-only report is saved instead.
+      let report: unknown = null;
+      try {
+        const response = await jsonPost("/api/report", { jobTitle, resume: resumeText.slice(0, 18000), transcript }, controller.signal);
+        const data = await response.json().catch(() => null);
+        if (response.ok && data && typeof data === "object" && !("error" in data)) {
+          report = data;
+          if ("rateLimit" in data && data.rateLimit) setRateLimit(data.rateLimit);
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+      }
       if (controller.signal.aborted) return;
-      if (!response.ok) throw new Error(data.error || "Report generation failed.");
-      if (data.rateLimit) setRateLimit(data.rateLimit);
-      saveReport(data);
+      saveReport(report ?? localReport(jobTitle, transcript));
       setState("COMPLETED", true);
       router.push("/report");
-    } catch (reason) {
-      if (!controller.signal.aborted) failure(reason, "Report generation failed.", "report");
     } finally {
       if (work.current === controller) work.current = null;
       reportPending.current = false;
     }
-  }, [failure, router, setRateLimit, setState, stopDevices, stopVoice]);
+  }, [router, setRateLimit, setState, stopDevices, stopVoice]);
 
   const speak = useCallback((text: string, terminal = false) => {
     stopVoice();
@@ -264,7 +271,8 @@ export function useInterviewSession() {
           const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8500)]);
           const response = await jsonPost("/api/speech", { text }, signal);
           if (!response.ok || !response.headers.get("content-type")?.startsWith("audio/")) {
-            if (response.status === 428 || response.status === 503) voiceBlocked.current = true;
+            // Stop asking for AI voice in this session only when it cannot work at all (terms not accepted, or no provider).
+            if (response.status === 428 || response.headers.get("x-voice-block") === "session") voiceBlocked.current = true;
             browserVoice();
             return;
           }
@@ -327,23 +335,30 @@ export function useInterviewSession() {
     setRetry(null);
     setState(messages.length ? "THINKING" : "GREETING", true);
     try {
-      const response = await jsonPost("/api/interview", {
-        resume: resumeText.slice(0, 18000), jobTitle, messages: messages.slice(-50), currentInterest: interestLevel, elapsedSeconds,
-      }, controller.signal);
-      const data = await response.json();
-      if (controller.signal.aborted) return;
-      if (!response.ok) throw new Error(data.error || "The interviewer is unavailable.");
-      if (data.rateLimit) setRateLimit(data.rateLimit);
-      const nextInterest = Math.max(0, Math.min(100, Math.round(data.interestLevel)));
+      let reply: { spokenResponse: string; interestLevel: number; shouldEnd: boolean } | null = null;
+      try {
+        const response = await jsonPost("/api/interview", {
+          resume: resumeText.slice(0, 18000), jobTitle, messages: messages.slice(-50), currentInterest: interestLevel, elapsedSeconds,
+        }, controller.signal);
+        const data = await response.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (response.ok && data && typeof data.spokenResponse === "string" && data.spokenResponse.trim()) {
+          if (data.rateLimit) setRateLimit(data.rateLimit);
+          reply = data;
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+      }
+      // The server always answers, but a dropped connection must not stop the interview: continue with a scripted question.
+      const next = reply ?? localInterviewReply(messages, elapsedSeconds, interestLevel);
+      const nextInterest = Math.max(0, Math.min(100, Math.round(Number(next.interestLevel) || 0)));
       setInterestLevel(nextInterest);
-      addTurn({ role: "assistant", content: data.spokenResponse });
-      speak(data.spokenResponse, data.shouldEnd || nextInterest <= 5);
-    } catch (reason) {
-      if (!controller.signal.aborted) failure(reason, "The interviewer is unavailable.", "turn");
+      addTurn({ role: "assistant", content: next.spokenResponse });
+      speak(next.spokenResponse, Boolean(next.shouldEnd) || nextInterest <= 5);
     } finally {
       if (work.current === controller) work.current = null;
     }
-  }, [addTurn, failure, setInterestLevel, setRateLimit, setState, speak]);
+  }, [addTurn, setInterestLevel, setRateLimit, setState, speak]);
 
   useEffect(() => {
     if (!seatEntered || !store.startedAt || store.state === "COMPLETED" || store.state === "REPORT_GENERATING") return;
@@ -513,21 +528,31 @@ export function useInterviewSession() {
       const mimeType = formats.find((format) => MediaRecorder.isTypeSupported(format));
       const capture = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       const chunks: Blob[] = [];
-      recorder.current = capture;
-      capture.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
-      capture.onerror = () => {
-        heldAtTurn.current = useInterviewStore.getState().transcript.length;
-        stopDevices();
-        setNotice("Audio recording stopped unexpectedly. You can retry or type your answer.");
-      };
-      capture.onstop = async () => {
+      let failed = false;
+      // Releases only this recording and its microphone. The camera and the rest of the session keep running.
+      const release = () => {
         stopVad();
-        recorder.current = null;
+        if (capture.state !== "inactive") { try { capture.stop(); } catch { /* Already stopping. */ } }
+        if (recorder.current === capture) recorder.current = null;
         setRecording(false);
         stopMeter();
         stream.getTracks().forEach((track) => track.stop());
-        micRef.current = null;
-        const blob = new Blob(chunks, { type: capture.mimeType });
+        if (micRef.current === stream) micRef.current = null;
+      };
+      recorder.current = capture;
+      capture.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+      capture.onerror = () => {
+        if (failed) return;
+        failed = true;
+        // Hold the mic until the candidate asks again, so a failing device cannot loop.
+        heldAtTurn.current = useInterviewStore.getState().transcript.length;
+        release();
+        setNotice("Audio recording stopped unexpectedly. Select Answer to try again, or type your answer.");
+      };
+      capture.onstop = async () => {
+        if (failed) return;
+        release();
+        const blob = new Blob(chunks, { type: capture.mimeType || chunks[0]?.type || "" });
         if (blob.size < 900) {
           heldAtTurn.current = useInterviewStore.getState().transcript.length;
           setNotice("No speech was captured. Press Answer to try again, or type your answer.");
@@ -537,12 +562,13 @@ export function useInterviewSession() {
         work.current = controller;
         setState("TRANSCRIBING", true);
         const form = new FormData();
-        const extension = capture.mimeType.includes("mp4") ? "m4a" : capture.mimeType.includes("ogg") ? "ogg" : "webm";
+        const extension = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
         form.append("audio", blob, `answer.${extension}`);
         try {
           const response = await fetch("/api/transcribe", { method: "POST", body: form, signal: controller.signal });
-          const data = await response.json();
+          const data = await response.json().catch(() => ({}));
           if (controller.signal.aborted) return;
+          if (data.unavailable) throw new Error(data.error || "Voice transcription is unavailable.");
           const text = typeof data.text === "string" ? data.text.trim() : "";
           if (response.status === 422 || (response.ok && isNoise(text))) {
             work.current = null;
@@ -570,9 +596,13 @@ export function useInterviewSession() {
       watchForEndOfTurn(stream, capture);
     } catch {
       recorder.current = null;
+      stopVad();
+      setRecording(false);
       stream.getTracks().forEach((track) => track.stop());
-      micRef.current = null;
-      setNotice("Audio recording could not start. You can type your answer.");
+      if (micRef.current === stream) micRef.current = null;
+      // Hold the mic so the automatic listener doesn't retry in a loop; the candidate can press Answer or type.
+      heldAtTurn.current = useInterviewStore.getState().transcript.length;
+      setNotice("Audio recording could not start on this device. Select Answer to try again, or type your answer.");
     }
   };
 

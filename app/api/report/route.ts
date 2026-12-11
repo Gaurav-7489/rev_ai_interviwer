@@ -13,6 +13,7 @@ const requestSchema = z.object({
 export async function POST(request: Request) {
   try {
     const input = requestSchema.parse(await request.json());
+    try {
     const groq = getGroq();
     const { data: completion, response: groqResponse } = await groq.chat.completions.create({
       model: process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-20b",
@@ -35,6 +36,19 @@ export async function POST(request: Request) {
       }),
     }));
     return NextResponse.json({ ...report, competencies, rateLimit: readGroqRateLimit(groqResponse.headers) });
+    } catch (error) {
+      console.error("Assessment provider unavailable", error);
+      const answers = input.transcript.filter((turn) => turn.role === "user");
+      return NextResponse.json({
+        summary: `Your interview for ${input.jobTitle} is complete. Automated assessment was unavailable, so the transcript is provided for review.`,
+        strengths: [], improvements: [],
+        nextSteps: ["Review your answers in the transcript and practise adding specific examples."],
+        advisoryNotice: "This is a basic fallback report. No automated scores or hiring recommendations were generated; a human should review the transcript.",
+        competencies: [["Technical knowledge", 30], ["Problem-solving", 25], ["Project understanding", 20], ["Answer relevance", 15], ["Role-specific knowledge", 10]].map(([name, maxScore]) => ({ name, maxScore, score: null, explanation: "Not assessed because the assessment service was unavailable.", evidence: [], missingInformation: "Requires a review of the interview transcript." })),
+        fallback: true,
+        answerCount: answers.length,
+      });
+    }
   } catch (error) {
     console.error("Assessment error", error);
     const message = error instanceof Error ? error.message : "Assessment failed.";

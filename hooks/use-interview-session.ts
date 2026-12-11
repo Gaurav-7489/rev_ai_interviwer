@@ -555,7 +555,12 @@ export function useInterviewSession() {
           work.current = null;
           if (!submitAnswer(text)) setState("LISTENING", true);
         } catch (reason) {
-          if (!controller.signal.aborted) failure(reason, "Transcription failed.", "answer");
+          if (!controller.signal.aborted) {
+            console.error("Transcription unavailable", reason);
+            heldAtTurn.current = useInterviewStore.getState().transcript.length;
+            setNotice("Voice transcription is unavailable. Select Type answer to continue.");
+            setState("LISTENING", true);
+          }
         } finally { if (work.current === controller) work.current = null; }
       };
       capture.start();

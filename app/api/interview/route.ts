@@ -20,6 +20,7 @@ const followUps: Record<string, string> = {
 export async function POST(request: Request) {
   try {
     const input = interviewRequestSchema.parse(await request.json());
+    try {
     const groq = getGroq();
     const model = process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-20b";
     const history: Turn[] = input.messages.map((message) => ({ role: message.role, content: message.content }));
@@ -67,6 +68,28 @@ export async function POST(request: Request) {
     if (notes.plan.final) reply = { ...reply, shouldEnd: true, stage: "CONCLUSION" };
     if (history.length === 0) reply = { ...reply, shouldEnd: false, interestLevel: input.currentInterest };
     return NextResponse.json({ ...reply, rateLimit: readGroqRateLimit(headers) });
+    } catch (error) {
+      console.error("Interview provider unavailable", error);
+      const history: Turn[] = input.messages;
+      const plan = turnNotes(history, input.elapsedSeconds ?? 0).plan;
+      const last = [...history].reverse().find((turn) => turn.role === "user")?.content;
+      const previous = [...history].reverse().find((turn) => turn.role === "assistant")?.content;
+      const questions = [
+        "Hello, I’m Maya. Tell me about your background and what interests you about this role?",
+        "What was your contribution to a project you worked on?",
+        "What was a difficult decision you made on a project?",
+        "How would you test a change before releasing it?",
+        "How would you investigate an API response that is slower than expected?",
+        "How do you approach learning an unfamiliar technology?",
+        "A bug only happens on one device. What would you check first?",
+        "Tell me about a time you changed your approach after feedback?",
+        "What would you like to know about the role?",
+      ];
+      const repeat = wantsRepeat(last) && previous;
+      const question = repeat || questions.find((q) => !repeatsEarlierQuestion(q, history));
+      const end = !repeat && (plan.final || !question);
+      return NextResponse.json({ spokenResponse: end ? "That covers my questions. Thanks for your time." : question, stage: end ? "CONCLUSION" : plan.stage, shouldEnd: end, interestLevel: input.currentInterest, fallback: true });
+    }
   } catch (error) {
     console.error("Interview generation error", error);
     const message = error instanceof Error ? error.message : "Interview generation failed.";

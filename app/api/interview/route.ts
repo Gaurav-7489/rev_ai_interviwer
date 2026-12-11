@@ -7,6 +7,16 @@ import { repeatsEarlierQuestion, turnNotes, unslop, wantsRepeat, type Turn } fro
 
 export const runtime = "nodejs";
 
+const followUps: Record<string, string> = {
+  RESUME: "Which part of your most recent project did you build yourself?",
+  PROJECTS: "What would you change if you rebuilt a project from your résumé?",
+  TECHNICAL: "How would you investigate an API response that is slower than expected?",
+  PROBLEM_SOLVING: "A bug only happens on one device. What would you check first?",
+  BEHAVIORAL: "Tell me about a time you changed your approach after feedback.",
+  CANDIDATE_QUESTIONS: "What would you like to know about the role?",
+};
+
+
 export async function POST(request: Request) {
   try {
     const input = interviewRequestSchema.parse(await request.json());
@@ -16,6 +26,7 @@ export async function POST(request: Request) {
     const notes = turnNotes(history, input.elapsedSeconds ?? 0);
     const lastAnswer = [...history].reverse().find((turn) => turn.role === "user")?.content;
 
+    const canRepeat = wantsRepeat(lastAnswer);
     const ask = async (extra?: string) => {
       const result = await groq.chat.completions.create({
         model,
@@ -40,10 +51,18 @@ export async function POST(request: Request) {
     };
 
     let { reply, headers } = await ask();
-    if (!notes.plan.final && !wantsRepeat(lastAnswer) && repeatsEarlierQuestion(reply.spokenResponse, history)) {
+    if (!notes.plan.final && !canRepeat && repeatsEarlierQuestion(reply.spokenResponse, history)) {
       try {
         ({ reply, headers } = await ask(`Your draft was: "${reply.spokenResponse}". That repeats a question you already asked. Write a new reply that moves to the next topic in the plan.`));
-      } catch { /* Keep the first reply rather than failing the turn. */ }
+      } catch { /* A local question can keep a live session moving. */ }
+
+      if (repeatsEarlierQuestion(reply.spokenResponse, history)) {
+        const questions = [followUps[notes.plan.stage], ...Object.values(followUps)];
+        const next = questions.find((question) => question && !repeatsEarlierQuestion(question, history));
+        reply = next
+          ? { ...reply, spokenResponse: next, stage: notes.plan.stage, shouldEnd: false, interestLevel: input.currentInterest }
+          : { ...reply, spokenResponse: "That covers my questions. Thanks for your time.", stage: "CONCLUSION", shouldEnd: true };
+      }
     }
     if (notes.plan.final) reply = { ...reply, shouldEnd: true, stage: "CONCLUSION" };
     if (history.length === 0) reply = { ...reply, shouldEnd: false, interestLevel: input.currentInterest };

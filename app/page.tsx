@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import {
-  ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Camera, CameraOff, Captions, Check, CircleStop, Clock3,
+  ArrowLeft, ArrowRight, ArrowUpRight, Camera, CameraOff, Captions, Check, CircleStop, Clock3, Download,
   FileText, Keyboard, LoaderCircle, LockKeyhole, Mic, MicOff, Pause, Play, Send, Settings2, Upload, Volume2, VolumeX, X,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
@@ -11,6 +11,7 @@ import { InterviewDialog } from "@/components/InterviewDialog";
 import { RoomBackdrop, type SceneMode } from "@/components/RoomBackdrop";
 import { jobTitle, useInterviewSession } from "@/hooks/use-interview-session";
 import { useVoiceGuide } from "@/hooks/use-voice-guide";
+import { clearReport, readReport, subscribeToReport } from "@/lib/session-report";
 import type { InterviewState } from "@/lib/interview-machine";
 
 const labels: Record<InterviewState, string> = {
@@ -23,14 +24,9 @@ const labels: Record<InterviewState, string> = {
 
 type DialogKind = "settings" | "end" | "media";
 
-const subscribe = () => () => {};
-const receptionGuide = "Welcome to AI HR. Prepare your résumé, then start your interview with Maya. You can speak or type your answers.";
+const receptionGuide = "Welcome. For your interview with Maya, have your résumé ready. You can speak or type your answers.";
 const preparationGuide = "Allow résumé processing and upload your file. Check your microphone if you want to speak. The camera is optional.";
-
-function hasReport() {
-  try { return Boolean(sessionStorage.getItem("ai-hr-report")); }
-  catch { return false; }
-}
+const hasReport = () => Boolean(readReport());
 
 function CameraPreview({ stream, blocked }: { stream: MediaStream | null; blocked: boolean }) {
   const video = useRef<HTMLVideoElement>(null);
@@ -49,7 +45,7 @@ function CameraPreview({ stream, blocked }: { stream: MediaStream | null; blocke
 export default function InterviewPage() {
   const session = useInterviewSession();
   const { say, stop: stopGuide, reading, unavailable } = useVoiceGuide();
-  const [guideEnabled, setGuideEnabled] = useState(true);
+  const [guideEnabled, setGuideEnabled] = useState(false);
   const guideEvent = useRef("");
   const { store, seatEntered, camera, recording } = session;
   const { state, transcript, resumeName, resumeText, startedAt, error } = store;
@@ -61,15 +57,15 @@ export default function InterviewPage() {
   const [dialog, setDialog] = useState<DialogKind | null>(null);
   const [motion, setMotion] = useState(true);
   const [systemReduced, setSystemReduced] = useState(false);
-  const [mode, setMode] = useState<SceneMode>("auto");
-  const [skipApproach, setSkipApproach] = useState(false);
+  const [mode, setMode] = useState<SceneMode>("studio");
   const [answer, setAnswer] = useState("");
   const candidateHeading = useRef<HTMLHeadingElement>(null);
+  const interviewStatus = useRef<HTMLDivElement>(null);
   const transcriptScroll = useRef<HTMLDivElement>(null);
   const motionEnabled = motion && !systemReduced && mode !== "still";
   const taskBusy = ["RESUME_UPLOADING", "RESUME_PROCESSING", "GREETING", "THINKING", "TRANSCRIBING", "RECONNECTING", "COMPLETING", "REPORT_GENERATING"].includes(state);
   const completing = seatEntered && ["COMPLETING", "REPORT_GENERATING", "COMPLETED"].includes(state);
-  const existingReport = useSyncExternalStore(subscribe, hasReport, () => false);
+  const existingReport = useSyncExternalStore(subscribeToReport, hasReport, () => false);
   const savedReport = state === "COMPLETED" && existingReport;
   const previousSession = Boolean(startedAt && state !== "COMPLETED");
   const turn = [...transcript].reverse().find((item) => item.role === "assistant");
@@ -85,7 +81,9 @@ export default function InterviewPage() {
   }, []);
 
   useEffect(() => {
-    if (preparing && !seatEntered) candidateHeading.current?.focus();
+    if (seatEntered) interviewStatus.current?.focus({ preventScroll: true });
+    else if (preparing) candidateHeading.current?.focus({ preventScroll: true });
+    if (seatEntered || preparing) window.scrollTo({ top: 0, behavior: "instant" });
   }, [preparing, seatEntered]);
 
   useEffect(() => {
@@ -117,10 +115,7 @@ export default function InterviewPage() {
     setMedia(allowed);
     session.allowMedia(allowed);
   };
-  const prepare = (skip: boolean) => {
-    const image = new Image();
-    image.src = "/scenes/studio/still.webp";
-    setSkipApproach(skip);
+  const prepare = () => {
     setPreparing(true);
     if (guideEnabled) say(preparationGuide);
   };
@@ -138,7 +133,6 @@ export default function InterviewPage() {
     stopGuide();
     session.newInterview();
     setPreparing(false);
-    setSkipApproach(false);
     setMedia(false);
     setPrivacy(false);
     setAnswer("");
@@ -146,7 +140,7 @@ export default function InterviewPage() {
   };
   const discardSaved = () => {
     store.reset();
-    sessionStorage.removeItem("ai-hr-report");
+    clearReport();
     session.setNotice("");
   };
   const time = `${String(Math.floor(session.secondsRemaining / 60)).padStart(2, "0")}:${String(session.secondsRemaining % 60).padStart(2, "0")}`;
@@ -171,46 +165,46 @@ export default function InterviewPage() {
       </header>
 
       <section className={`candidate-scene candidate-scene--${view}`} aria-label={seatEntered ? "Interview room" : "Candidate onboarding"}>
-        <RoomBackdrop view={view} mode={mode} motion={motionEnabled && (!skipApproach || seatEntered)} speechLevel={session.level}
-          pose={state === "SPEAKING" ? "speaking" : state === "THINKING" || state === "RESUME_PROCESSING" ? "reviewing" : "idle"} />
+        <RoomBackdrop view={view} mode={mode} motion={motionEnabled} speechLevel={session.level}
+          pose={session.voicePlaying ? "speaking" : state === "THINKING" || state === "RESUME_PROCESSING" ? "reviewing" : "idle"} />
 
         {!preparing && !seatEntered && <div className="reception-copy">
-          <p className="eyebrow"><span /> Candidate reception</p>
-          <h1>Your interview<br /><em>starts here.</em></h1>
-          <p className="hero-description">Prepare your résumé, check your devices, and take your seat when you’re ready.</p>
+          <p className="role-label">{jobTitle}</p>
+          <h1>Interview<br /> with Maya</h1>
+          <p className="hero-description">A 10-minute interview about your projects and technical skills. Speak or type your answers, then review your assessment.</p>
           <div className="reception-actions">
             {savedReport && <Link className="button button--primary" href="/report">Open assessment <ArrowRight size={17} /></Link>}
-            <button className={`button ${savedReport ? "button--outline" : "button--primary"}`} onClick={() => prepare(false)}>
-              {previousSession ? "Resume setup" : savedReport ? "Interview setup" : "Enter reception"} <ArrowRight size={17} />
+            <button className={`button ${savedReport ? "button--outline" : "button--primary"}`} onClick={prepare}>
+              {previousSession ? "Resume setup" : "Set up interview"} <ArrowRight size={17} />
             </button>
-            <button className="button button--quiet" onClick={() => prepare(true)}>Skip introduction</button>
-            <button className="button button--quiet" type="button" onClick={() => reading ? stopGuide() : say(receptionGuide)}>
-              <Volume2 size={16} /> {reading ? "Stop guide" : "Hear instructions"}
-            </button>
+            <a className="button button--outline" href="/resources/interview-guide" download="interview-preparation-guide.pdf">
+              <Download size={17} /> Download prep guide
+            </a>
           </div>
-          <div className="reception-role"><ArrowDownRight size={15} /><span>{jobTitle}</span></div>
+          <button className="button button--quiet guide-button" type="button" onClick={() => reading ? stopGuide() : say(receptionGuide)}>
+            <Volume2 size={16} /> {reading ? "Stop instructions" : "Hear instructions"}
+          </button>
         </div>}
 
         {preparing && !seatEntered && <div className="setup-wrap">
           <section className="setup-panel" aria-labelledby="setup-title">
-            <button className="button button--quiet back-link" onClick={() => setPreparing(false)}><ArrowLeft size={15} /> Reception</button>
-            <p className="eyebrow"><span /> Interview preparation</p>
-            <h1 id="setup-title" ref={candidateHeading} tabIndex={-1}>Take a moment.</h1>
-            <p className="setup-description">Your résumé helps Maya ask questions relevant to this role.</p>
-            <label className={`upload-field ${resumeText ? "upload-field--ready" : ""} ${!privacy || taskBusy ? "upload-field--disabled" : ""}`}>
-              <input type="file" aria-label="Upload résumé" accept=".pdf,.docx,.txt" disabled={!privacy || taskBusy || previousSession}
-                onChange={(event) => { void session.upload(event.target.files?.[0]); event.target.value = ""; }} />
-              <span className="field-icon">{taskBusy ? <LoaderCircle className="spinner" size={19} /> : resumeText ? <Check size={19} /> : <Upload size={19} />}</span>
-              <span><strong>{taskBusy ? labels[state] : resumeName || "Upload your résumé"}</strong><small>{resumeText ? "Résumé ready" : "PDF, DOCX or TXT · up to 5 MB"}</small></span>
-            </label>
+            <button className="button button--quiet back-link" onClick={() => { stopGuide(); setPreparing(false); }}><ArrowLeft size={15} /> Reception</button>
+            <h1 id="setup-title" ref={candidateHeading} tabIndex={-1}>Set up your interview</h1>
+            <p className="setup-description">Upload your résumé so Maya can ask about your experience.</p>
             <div className="consent-inline">
               <label><input type="checkbox" checked={privacy} onChange={(event) => { setPrivacy(event.target.checked); if (!event.target.checked) updateMedia(false); }} />
                 <span>I consent to AI processing of my résumé and answers for this interview and its advisory assessment.</span>
               </label>
               <label><input type="checkbox" checked={media} disabled={!privacy} onChange={(event) => updateMedia(event.target.checked)} />
-                <span>Allow optional microphone and camera access. Maya listens after each question, and my answer is sent for transcription when I stop talking. Video stays on this device.</span>
+                <span>Allow microphone and camera requests. Spoken answers are sent for transcription. Video stays on this device.</span>
               </label>
             </div>
+            <label className={`upload-field ${resumeText ? "upload-field--ready" : ""} ${!privacy || taskBusy || previousSession ? "upload-field--disabled" : ""}`}>
+              <input type="file" aria-label="Upload résumé" accept=".pdf,.docx,.txt" disabled={!privacy || taskBusy || previousSession}
+                onChange={(event) => { void session.upload(event.target.files?.[0]); event.target.value = ""; }} />
+              <span className="field-icon">{taskBusy ? <LoaderCircle className="spinner" size={19} /> : resumeText ? <Check size={19} /> : <Upload size={19} />}</span>
+              <span><strong>{taskBusy ? labels[state] : resumeName || "Upload your résumé"}</strong><small>{resumeText ? "Résumé ready" : "PDF, DOCX or TXT · up to 5 MB"}</small></span>
+            </label>
             <div className="device-checks">
               <button className="button button--outline" type="button" disabled={!media} onClick={() => controlMedia("mic")}><Mic size={16} />{session.micStatus === "ready" ? "Mic ready" : session.micStatus === "blocked" ? "Retry mic" : "Check mic"}</button>
               <button className="button button--outline" type="button" disabled={!media} onClick={() => controlMedia("camera")}>{camera ? <Camera size={16} /> : <CameraOff size={16} />}{camera ? "Turn camera off" : "Check camera"}</button>
@@ -222,16 +216,16 @@ export default function InterviewPage() {
               </button>
               {resumeText && <button className="button button--quiet" onClick={discardSaved}>{previousSession ? "Discard saved session" : "Remove résumé"}</button>}
             </div>
-            <p className="setup-footnote">With the mic on, just talk after each question. Maya sends your answer when you pause. You can also type.</p>
+            <p className="setup-footnote">You can type every answer. Camera access is optional.</p>
           </section>
         </div>}
 
         {(seatEntered && !completing || camera) && <CameraPreview stream={camera} blocked={session.cameraBlocked} />}
 
         {seatEntered && !completing && <>
-          <div className="room-status" role="status">
+          <div className="room-status" role="status" ref={interviewStatus} tabIndex={-1}>
             {taskBusy ? <LoaderCircle size={15} className="spinner" /> : <span className={`status-dot ${recording ? "is-recording" : ""}`} />}
-            {recording ? (session.hearing ? "Hearing you. Pause when you're done" : "Listening. Go ahead") : labels[state]}
+            {recording ? (session.hearing ? "Hearing you. Pause when you're done" : "Listening. Go ahead") : state === "SPEAKING" && !session.voicePlaying ? "Loading question audio" : labels[state]}
             {(recording || session.level > .025) && <span className="sound-meter" aria-hidden="true">
               {[.55, .85, 1, .75, .45].map((weight, index) => <i key={index} style={{ height: 3 + session.level * weight * 15 }} />)}
             </span>}
@@ -256,7 +250,7 @@ export default function InterviewPage() {
                 onClick={session.toggleHandsFree}>{session.handsFree ? <Mic size={18} /> : <MicOff size={18} />}<span>{session.handsFree ? "Hands-free" : "Push to talk"}</span></button>
               <button type="button" aria-pressed={Boolean(camera)} onClick={() => controlMedia("camera")}>{camera ? <Camera size={18} /> : <CameraOff size={18} />}<span>Camera</span></button>
               <button type="button" aria-pressed={captions} onClick={() => setCaptions(!captions)}><Captions size={18} /><span>Captions</span></button>
-              <button type="button" aria-expanded={transcriptOpen} aria-controls="transcript-panel" onClick={() => setTranscriptOpen(!transcriptOpen)}><FileText size={18} /><span>Transcript</span></button>
+              <button type="button" aria-expanded={transcriptOpen} aria-controls="transcript-panel" onClick={() => { if (transcriptOpen) session.useTypedAnswers(false); setTranscriptOpen(!transcriptOpen); }}><FileText size={18} /><span>Transcript</span></button>
               <button type="button" disabled={state !== "LISTENING" && state !== "PAUSED"} onClick={session.togglePause}>
                 {state === "PAUSED" ? <Play size={17} /> : <Pause size={17} />}<span>{state === "PAUSED" ? "Resume" : "Pause"}</span>
               </button>
@@ -264,17 +258,17 @@ export default function InterviewPage() {
             </nav>
           </div>
           <div className="room-side">
-            <button className="button button--outline" aria-expanded={transcriptOpen} aria-controls="transcript-panel" onClick={() => setTranscriptOpen(!transcriptOpen)}><Keyboard size={17} /> Type answer</button>
+            <button className="button button--outline" aria-expanded={transcriptOpen} aria-controls="transcript-panel" onClick={() => { session.useTypedAnswers(!transcriptOpen); setTranscriptOpen(!transcriptOpen); }}><Keyboard size={17} /> Type answer</button>
             {captions && candidate && !transcriptOpen && <div className="candidate-caption" aria-live="polite"><span>Your last answer</span><p>{candidate.content}</p></div>}
           </div>
           {transcriptOpen && <aside className="transcript-panel" id="transcript-panel" aria-labelledby="transcript-title">
-            <header><h2 id="transcript-title">Transcript</h2><button className="icon-only" onClick={() => setTranscriptOpen(false)} aria-label="Close transcript"><X size={20} /></button></header>
+            <header><h2 id="transcript-title">Transcript</h2><button className="icon-only" onClick={() => { setTranscriptOpen(false); session.useTypedAnswers(false); }} aria-label="Close transcript"><X size={20} /></button></header>
             <div className="transcript-scroll" ref={transcriptScroll} tabIndex={0}>
               {transcript.length ? transcript.map((item, i) => <div key={i}><span>{item.role === "assistant" ? "Maya · AI interviewer" : "You"}</span><p>{item.content}</p></div>) : <p>Your conversation will appear here.</p>}
             </div>
             <form onSubmit={answerWithText}>
               <label htmlFor="typed-answer">Type an answer</label>
-              <div><textarea id="typed-answer" value={answer} onChange={(event) => { setAnswer(event.target.value); if (recording) session.holdListening(); }} autoFocus
+              <div><textarea id="typed-answer" value={answer} onChange={(event) => { setAnswer(event.target.value); session.useTypedAnswers(true); }} autoFocus
                 rows={3} maxLength={6000} placeholder="Write your response…" />
               <button className="icon-only" type="submit" aria-label="Send typed answer" disabled={state !== "LISTENING" || !answer.trim()}><Send size={19} /></button></div>
             </form>
@@ -282,7 +276,6 @@ export default function InterviewPage() {
         </>}
 
         {completing && <section className="completion-panel" role="status">
-          <p className="eyebrow"><span /> Interview complete</p>
           <h1>{state === "COMPLETED" ? "Thank you for your time." : "Preparing your assessment."}</h1>
           <p>{state === "COMPLETED" ? (session.endedWithoutReport ? "The session ended before an answer was submitted." : "Your advisory assessment is ready.") : "Your assessment is based on the conversation and is subject to human review."}</p>
           {state !== "COMPLETED" && <LoaderCircle className="spinner" size={23} aria-hidden="true" />}
@@ -305,7 +298,7 @@ export default function InterviewPage() {
           <p>Allow AI HR to request access when you turn on the camera or record an answer. Video stays on this device. Recorded answers are sent for transcription.</p>
           <div className="dialog-actions"><button className="button button--outline" onClick={() => setDialog(null)}>Keep media off</button><button className="button button--primary" onClick={() => { updateMedia(true); setDialog(null); }}>Allow requests</button></div>
         </> : <>
-          <label className="setting-select">Scene detail<select value={mode} onChange={(event) => setMode(event.target.value as SceneMode)}><option value="auto">Adaptive 3D</option><option value="low">Lightweight 3D</option><option value="still">Still studio</option></select></label>
+          <label className="setting-select">Scene detail<select value={mode} onChange={(event) => setMode(event.target.value as SceneMode)}><option value="studio">Portrait studio</option><option value="auto">Live 3D</option><option value="low">Lightweight 3D</option><option value="still">Still studio</option></select></label>
           <label className="setting-check"><input type="checkbox" checked={guideEnabled} onChange={(event) => { setGuideEnabled(event.target.checked); if (!event.target.checked) stopGuide(); }} /> Spoken setup and status guidance</label>
           <label className="setting-check"><input type="checkbox" checked={motionEnabled} disabled={systemReduced || mode === "still"} onChange={(event) => setMotion(event.target.checked)} /> Scene animation</label>
           {(seatEntered || preparing) && <label className="setting-check"><input type="checkbox" checked={media} disabled={!privacy || completing} onChange={(event) => updateMedia(event.target.checked)} /> Allow media requests</label>}

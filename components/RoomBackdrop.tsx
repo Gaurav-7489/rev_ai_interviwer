@@ -8,7 +8,7 @@ import type { StudioPose } from "@/components/InterviewStudio3D";
 const Room = dynamic(() => import("@/components/InterviewRoom3D").then((mod) => mod.InterviewRoom3D), { ssr: false });
 const Studio = dynamic(() => import("@/components/InterviewStudio3D").then((mod) => mod.InterviewStudio3D), { ssr: false });
 
-export type SceneMode = "auto" | "low" | "still";
+export type SceneMode = "studio" | "auto" | "low" | "still";
 
 function LiveStage({ view, lightweight, pose, speechLevel, onFailure }: {
   view: RoomView;
@@ -39,8 +39,10 @@ export function RoomBackdrop({ view, mode, motion, pose, speechLevel }: {
   const [available, setAvailable] = useState(false);
   const [failed, setFailed] = useState(false);
   const [compact, setCompact] = useState(false);
+  const wants3D = (mode === "auto" || mode === "low") && motion;
 
   useEffect(() => {
+    if (!wants3D) return;
     const media = matchMedia("(max-width: 820px), (pointer: coarse)");
     const info = () => setCompact(media.matches);
     info();
@@ -57,15 +59,16 @@ export function RoomBackdrop({ view, mode, motion, pose, speechLevel }: {
       media.removeEventListener("change", info);
       window.clearTimeout(work);
     };
-  }, []);
+  }, [wants3D]);
 
   const onFailure = useCallback(() => setFailed(true), []);
   const studio = view === "interview";
-  const live = mode !== "still" && motion && available && !failed;
+  const live = wants3D && available && !failed;
 
   return (
     <div className="room-backdrop" aria-hidden="true">
-      <div className={`room-still room-still--${view}`} />
+      <div className="room-still room-still--portrait" />
+      {studio && motion && <div className={`room-still room-still--speaking ${pose === "speaking" ? "is-visible" : ""}`} />}
       {live && <LiveStage key={studio ? "studio" : "suite"} view={view}
         lightweight={mode === "low" || studio && compact} pose={pose} speechLevel={speechLevel} onFailure={onFailure} />}
       <div className={`scene-grade scene-grade--${view}`} />

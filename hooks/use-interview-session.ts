@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createDeviceUtterance } from "@/lib/device-speech";
+import { saveReport, clearReport } from "@/lib/session-report";
 import { readGroqRateLimit } from "@/lib/groq-rate-limit";
 import { type TranscriptTurn, useInterviewStore } from "@/store/interview";
 import { useAudioMeter } from "./use-audio-meter";
@@ -10,10 +11,13 @@ import { useAudioMeter } from "./use-audio-meter";
 export const jobTitle = "Junior Software Developer";
 const duration = 600;
 // Hands-free turn taking: stop after this much quiet once the candidate has spoken.
-const endOfTurnSilenceMs = 1800;
+const endOfTurnSilenceMs = 2300;
 const minSpeechMs = 300;
 const noSpeechTimeoutMs = 30000;
 const maxAnswerMs = 150000;
+// Playing this short silent WAV in the Start/Replay click unlocks the same
+// audio element for the voice response on browsers with per-element autoplay.
+const silentAudio = "data:audio/wav;base64,UklGRiUAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQEAAACA";
 const formats = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
 type Retry = "turn" | "report" | "answer" | "resume";
 
@@ -43,6 +47,7 @@ export function useInterviewSession() {
   const [seatEntered, setSeatEntered] = useState(false);
   const [mediaOn, setMediaOn] = useState(false);
   const [handsFree, setHandsFree] = useState(true);
+  const [typing, setTyping] = useState(false);
   const [hearing, setHearing] = useState(false);
   const vad = useRef<(() => void) | null>(null);
   const heldAtTurn = useRef(-1);
@@ -50,6 +55,8 @@ export function useInterviewSession() {
   const cameraRef = useRef<MediaStream | null>(null);
   const micRef = useRef<MediaStream | null>(null);
   const mediaAllowed = useRef(false);
+  const mediaVersion = useRef(0);
+  const listeningVersion = useRef(0);
   const cameraPending = useRef(false);
   const micPending = useRef(false);
   const recorder = useRef<MediaRecorder | null>(null);
@@ -61,26 +68,52 @@ export function useInterviewSession() {
   const voice = useRef<AbortController | null>(null);
   const voiceFinish = useRef<(() => void) | null>(null);
   const voiceTimer = useRef(0);
-  const audio = useRef<{ node: HTMLAudioElement; url: string } | null>(null);
+  const audioNode = useRef<HTMLAudioElement | null>(null);
+  const audioUrl = useRef<string | null>(null);
+  const voiceCache = useRef<{ text: string; blob: Blob } | null>(null);
+  const voiceBlocked = useRef(false);
+  const deviceVoice = useRef<SpeechSynthesisUtterance | null>(null);
+  const [voicePlaying, setVoicePlaying] = useState(false);
   const audioMeter = useAudioMeter();
   const { start: startMeter, stop: stopMeter } = audioMeter;
+
+  const stopAudio = useCallback(() => {
+    const node = audioNode.current;
+    if (node) {
+      node.onended = null;
+      node.onerror = null;
+      node.pause();
+      node.removeAttribute("src");
+      node.load();
+    }
+    if (audioUrl.current) URL.revokeObjectURL(audioUrl.current);
+    audioUrl.current = null;
+    stopMeter();
+  }, [stopMeter]);
+
+  const enablePlayback = () => {
+    if (!interviewerAudioRef.current) return;
+    const node = audioNode.current ?? new Audio();
+    audioNode.current = node;
+    node.setAttribute("src", silentAudio);
+    void node.play().catch(() => {});
+  };
 
   const stopVoice = useCallback(() => {
     voice.current?.abort();
     voice.current = null;
     voiceFinish.current = null;
     window.clearTimeout(voiceTimer.current);
-    window.speechSynthesis?.cancel();
-    const playing = audio.current;
-    if (playing) {
-      playing.node.onended = null;
-      playing.node.onerror = null;
-      playing.node.pause();
-      URL.revokeObjectURL(playing.url);
-      audio.current = null;
+    if (deviceVoice.current) {
+      deviceVoice.current.onend = null;
+      deviceVoice.current.onerror = null;
+      deviceVoice.current.onstart = null;
+      deviceVoice.current = null;
+      window.speechSynthesis?.cancel();
     }
-    stopMeter();
-  }, [stopMeter]);
+    stopAudio();
+    setVoicePlaying(false);
+  }, [stopAudio]);
 
   const stopVad = useCallback(() => {
     vad.current?.();
@@ -89,9 +122,13 @@ export function useInterviewSession() {
   }, []);
 
   const stopDevices = useCallback(() => {
+    mediaVersion.current += 1;
+    listeningVersion.current += 1;
     stopVad();
     if (recorder.current) {
       recorder.current.onstop = null;
+      recorder.current.onerror = null;
+      recorder.current.ondataavailable = null;
       if (recorder.current.state !== "inactive") recorder.current.stop();
       recorder.current = null;
     }
@@ -107,11 +144,13 @@ export function useInterviewSession() {
 
   /** Drops an in-progress recording without sending it. */
   const abortRecording = useCallback(() => {
+    listeningVersion.current += 1;
     const capture = recorder.current;
     if (!capture) return;
     stopVad();
     capture.onstop = null;
     capture.ondataavailable = null;
+    capture.onerror = null;
     if (capture.state !== "inactive") capture.stop();
     recorder.current = null;
     micRef.current?.getTracks().forEach((track) => track.stop());
@@ -122,6 +161,7 @@ export function useInterviewSession() {
 
   useEffect(() => () => {
     work.current?.abort();
+    mediaAllowed.current = false;
     stopVoice();
     stopDevices();
   }, [stopDevices, stopVoice]);
@@ -161,7 +201,7 @@ export function useInterviewSession() {
       if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(data.error || "Report generation failed.");
       if (data.rateLimit) setRateLimit(data.rateLimit);
-      sessionStorage.setItem("ai-hr-report", JSON.stringify(data));
+      saveReport(data);
       setState("COMPLETED", true);
       router.push("/report");
     } catch (reason) {
@@ -200,54 +240,67 @@ export function useInterviewSession() {
     const browserVoice = () => {
       if (controller.signal.aborted || fellBack) return;
       fellBack = true;
-      const playing = audio.current;
-      if (playing) {
-        playing.node.onended = null;
-        playing.node.onerror = null;
-        playing.node.pause();
-        URL.revokeObjectURL(playing.url);
-        audio.current = null;
-        stopMeter();
-      }
+      stopAudio();
       const utterance = createDeviceUtterance(text, true);
       if (!utterance) { unavailable(); return; }
+      deviceVoice.current = utterance;
+      utterance.onstart = () => {
+        setVoicePlaying(true);
+        window.clearTimeout(voiceTimer.current);
+        voiceTimer.current = window.setTimeout(unavailable, Math.max(12000, text.length * 120));
+      };
       utterance.onend = finish;
       utterance.onerror = unavailable;
       window.clearTimeout(voiceTimer.current);
-      voiceTimer.current = window.setTimeout(unavailable, Math.max(12000, text.length * 110));
+      voiceTimer.current = window.setTimeout(unavailable, 4000);
       window.speechSynthesis.speak(utterance);
     };
 
     void (async () => {
       try {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
-        const response = await jsonPost("/api/speech", { text }, signal);
-        if (!response.ok) { browserVoice(); return; }
-        const speechLimit = readGroqRateLimit(response.headers);
-        if (speechLimit) setRateLimit(speechLimit);
-        const blob = await response.blob();
-        if (controller.signal.aborted) return;
+        let blob = voiceCache.current?.text === text ? voiceCache.current.blob : null;
+        if (!blob) {
+          if (voiceBlocked.current) { browserVoice(); return; }
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8500)]);
+          const response = await jsonPost("/api/speech", { text }, signal);
+          if (!response.ok || !response.headers.get("content-type")?.startsWith("audio/")) {
+            if (response.status === 428 || response.status === 503) voiceBlocked.current = true;
+            browserVoice();
+            return;
+          }
+          const speechLimit = readGroqRateLimit(response.headers);
+          if (speechLimit) setRateLimit(speechLimit);
+          blob = await response.blob();
+          if (controller.signal.aborted) return;
+          voiceCache.current = { text, blob };
+        }
+
+        const node = (audioNode.current ?? new Audio()) as HTMLAudioElement & { captureStream?: () => MediaStream };
+        audioNode.current = node;
         const url = URL.createObjectURL(blob);
-        const node = new Audio(url) as HTMLAudioElement & { captureStream?: () => MediaStream };
-        audio.current = { node, url };
+        audioUrl.current = url;
+        node.src = url;
         node.onended = finish;
         node.onerror = browserVoice;
-        voiceTimer.current = window.setTimeout(browserVoice, Math.max(18000, text.length * 140));
+        voiceTimer.current = window.setTimeout(browserVoice, Math.max(15000, text.length * 140));
         await node.play();
-        if (!controller.signal.aborted && !fellBack && node.captureStream) {
+        if (controller.signal.aborted || fellBack) return;
+        setVoicePlaying(true);
+        if (node.captureStream) {
           try { startMeter(node.captureStream()); } catch { /* Voice playback can run without metering. */ }
         }
       } catch {
         browserVoice();
       }
     })();
-  }, [finishInterview, setRateLimit, setState, startMeter, stopMeter, stopVoice]);
+  }, [finishInterview, setRateLimit, setState, startMeter, stopAudio, stopVoice]);
 
   const toggleInterviewerAudio = () => {
     const next = !interviewerAudioRef.current;
     interviewerAudioRef.current = next;
     setInterviewerAudio(next);
     if (!next) voiceFinish.current?.();
+    else enablePlayback();
   };
 
   const replayQuestion = () => {
@@ -259,6 +312,7 @@ export function useInterviewSession() {
     if (latest) {
       interviewerAudioRef.current = true;
       setInterviewerAudio(true);
+      enablePlayback();
       speak(latest.content);
     }
   };
@@ -317,9 +371,10 @@ export function useInterviewSession() {
       return;
     }
     cameraPending.current = true;
+    const version = mediaVersion.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 } }, audio: false });
-      if (!mediaAllowed.current) { stream.getTracks().forEach((track) => track.stop()); return; }
+      if (!mediaAllowed.current || version !== mediaVersion.current) { stream.getTracks().forEach((track) => track.stop()); return; }
       cameraRef.current = stream;
       stream.getVideoTracks().forEach((track) => {
         track.onended = () => {
@@ -329,6 +384,7 @@ export function useInterviewSession() {
       setCameraBlocked(false);
       setCamera(stream);
     } catch {
+      if (version !== mediaVersion.current) return;
       setCameraBlocked(true);
       setNotice("Camera access is unavailable. You can continue with the camera off.");
     } finally { cameraPending.current = false; }
@@ -338,9 +394,10 @@ export function useInterviewSession() {
     if (!mediaAllowed.current || micPending.current) return null;
     if (micRef.current?.getAudioTracks().some((track) => track.readyState === "live")) return micRef.current;
     micPending.current = true;
+    const version = mediaVersion.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      if (!mediaAllowed.current) { stream.getTracks().forEach((track) => track.stop()); return null; }
+      if (!mediaAllowed.current || version !== mediaVersion.current) { stream.getTracks().forEach((track) => track.stop()); return null; }
       micRef.current = stream;
       stream.getAudioTracks().forEach((track) => {
         track.onended = () => { if (micRef.current === stream) setMicStatus("off"); };
@@ -348,6 +405,7 @@ export function useInterviewSession() {
       setMicStatus("ready");
       return stream;
     } catch {
+      if (version !== mediaVersion.current) return null;
       setMicStatus("blocked");
       setNotice("Microphone access is unavailable. You can answer by typing.");
       return null;
@@ -443,8 +501,14 @@ export function useInterviewSession() {
     if (recorder.current?.state === "recording") { if (!auto) recorder.current.stop(); return; }
     if (recorder.current || work.current || useInterviewStore.getState().state !== "LISTENING") return;
     if (!window.MediaRecorder) { setNotice("This browser cannot record audio. Use the typed answer option."); return; }
+    const version = listeningVersion.current;
     const stream = await requestMic();
-    if (!stream || useInterviewStore.getState().state !== "LISTENING") return;
+    if (!stream) return;
+    if (version !== listeningVersion.current || useInterviewStore.getState().state !== "LISTENING") {
+      stream.getTracks().forEach((track) => track.stop());
+      if (micRef.current === stream) micRef.current = null;
+      return;
+    }
     try {
       const mimeType = formats.find((format) => MediaRecorder.isTypeSupported(format));
       const capture = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
@@ -511,13 +575,13 @@ export function useInterviewSession() {
 
   // Open the mic on its own once Maya has finished her question.
   useEffect(() => {
-    if (!seatEntered || !handsFree || !mediaOn || store.state !== "LISTENING" || recording) return;
+    if (!seatEntered || !handsFree || !mediaOn || typing || store.state !== "LISTENING" || recording) return;
     if (micStatus === "blocked" || heldAtTurn.current === store.transcript.length) return;
     const timer = window.setTimeout(() => {
       if (useInterviewStore.getState().state === "LISTENING" && !recorder.current && !work.current) void recordRef.current(true);
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [handsFree, mediaOn, micStatus, recording, seatEntered, store.state, store.transcript.length]);
+  }, [handsFree, mediaOn, micStatus, recording, seatEntered, store.state, store.transcript.length, typing]);
 
   const toggleHandsFree = () => {
     const next = !handsFree;
@@ -532,13 +596,13 @@ export function useInterviewSession() {
     else if (state === "LISTENING") { abortRecording(); setState("PAUSED", true); }
   };
 
-  /** Stops listening for this question, e.g. when the candidate starts typing. */
-  const holdListening = () => {
-    heldAtTurn.current = useInterviewStore.getState().transcript.length;
-    abortRecording();
+  const useTypedAnswers = (enabled: boolean) => {
+    setTyping(enabled);
+    if (enabled) abortRecording();
   };
 
   const manualAnswer = () => {
+    setTyping(false);
     heldAtTurn.current = -1;
     void recordAnswer(false);
   };
@@ -575,23 +639,27 @@ export function useInterviewSession() {
     stopDevices();
     setEndedWithoutReport(false);
     setSeatEntered(false);
+    setTyping(false);
     heldAtTurn.current = -1;
     setRetry(null);
     setNotice("");
     mediaAllowed.current = false;
     store.reset();
-    sessionStorage.removeItem("ai-hr-report");
+    clearReport();
   };
 
   const enterSeat = () => {
     if (seatEntered || !store.resumeText) return;
+    enablePlayback();
     setSeatEntered(true);
     timedOut.current = false;
     setNotice("");
     if (!store.startedAt || store.state === "COMPLETED") {
-      sessionStorage.removeItem("ai-hr-report");
+      clearReport();
       beginSession();
       void callInterviewer([]);
+    } else if (["COMPLETING", "REPORT_GENERATING"].includes(store.state)) {
+      void finishInterview();
     } else if (store.transcript.at(-1)?.role === "assistant") {
       setState("LISTENING", true);
     } else {
@@ -607,9 +675,9 @@ export function useInterviewSession() {
   };
 
   return {
-    store, seatEntered, camera, cameraBlocked, micStatus, recording, notice, setNotice, retry,
+    store, seatEntered, camera, cameraBlocked, micStatus, recording, notice, setNotice, retry, voicePlaying,
     secondsRemaining, level: audioMeter.level, endedWithoutReport, allowMedia, requestCamera, testMic,
     recordAnswer: manualAnswer, upload, enterSeat, submitAnswer, recover, finishInterview, newInterview,
-    interviewerAudio, toggleInterviewerAudio, replayQuestion, handsFree, toggleHandsFree, togglePause, hearing, holdListening,
+    interviewerAudio, toggleInterviewerAudio, replayQuestion, handsFree, toggleHandsFree, togglePause, hearing, useTypedAnswers,
   };
 }

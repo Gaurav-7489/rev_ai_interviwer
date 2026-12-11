@@ -103,11 +103,9 @@ export default function ReportPage() {
           <Link className="button button--outline" href="/" onClick={nextInterview}><RotateCcw size={15} /> New interview</Link></div>
       </header>
       {downloadError && <p className="report-download-error" role="alert">The PDF could not be downloaded. Try again.</p>}
-      <section className="report-summary"><h2>Summary</h2><p>{report.summary}</p></section>
-      <div className="report-advisory"><ShieldCheck size={17} /><p>{report.advisoryNotice}</p></div>
       <div className="report-overview">
         <section className="score-overall" aria-labelledby="overall-title">
-          <h2 id="overall-title">Overall score</h2>
+          <p className="report-kicker">Assessment overview</p><h2 id="overall-title">Overall score</h2>
           <div className="score-donut" role="img" aria-label={percent === null ? "No score available" : `${percent}% of assessed points`}>
             <svg aria-hidden="true" viewBox="0 0 120 120">
               <circle cx="60" cy="60" r="50" fill="none" stroke="#e7ede7" strokeWidth="9" />
@@ -120,7 +118,7 @@ export default function ReportPage() {
           <p>{coverage}</p>
         </section>
         <section aria-labelledby="competency-title">
-          <h2 id="competency-title">Competency scores</h2>
+          <p className="report-kicker">Performance breakdown</p><h2 id="competency-title">Competency scores</h2><p className="score-context">{coverage}</p>
           {scores.length ? <ul className="score-bars">
             {scores.map((item) => <li key={item.name}>
               <div><span>{item.name}</span><strong>{formatScore(item.score, item.maxScore)}</strong></div>
@@ -129,6 +127,8 @@ export default function ReportPage() {
           </ul> : <p>No competency scores were recorded.</p>}
         </section>
       </div>
+      <section className="report-summary"><h2>Assessment summary</h2><p>{report.summary}</p></section>
+      <div className="report-advisory"><ShieldCheck size={17} /><p>{report.advisoryNotice}</p></div>
       <div className="report-review">
         {([["Strengths", report.strengths], ["Areas to improve", report.improvements], ["Suggested next steps", report.nextSteps]] as const).map(([label, items]) =>
           <section key={label}><h2>{label}</h2>{items.length ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>No findings recorded.</p>}</section>)}
